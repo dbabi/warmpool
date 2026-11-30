@@ -1,0 +1,8 @@
+2026/11/30 15:17:20.638694 vm: removing stale jail 4efcd0b03743
+2026/11/30 15:17:20.644285 vm: removing stale jail 526a26e60cb0
+2026/11/30 15:17:20.647142 vm: removing stale jail 90d7ada33d91
+2026/11/30 15:17:20.649084 vm: removing stale jail f2c41b7df5c0
+2026/11/30 15:17:20.650751 vm: removing stale jail fa3b57c340c2
+2026/11/30 15:17:20.652340 vm: removing stale jail fff7df1d6df4
+2026/11/30 15:17:20.657065 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/11/30 15:17:37.274914 shutting down: destroying sessions and pool
