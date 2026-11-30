@@ -36,14 +36,15 @@ with_timeout() {
 	return "$rc"
 }
 
-# wait_quiet: the Mac is shared; wait (up to 15 min) for the 1-minute load
-# average to drop under LOAD_MAX before a chunk, and record what we got.
+# wait_quiet: the Mac is shared; skip extreme load spikes by waiting (up to
+# 5 min) for the 1-minute load average to drop under LOAD_MAX. Every chunk
+# records the load it actually ran under.
 wait_quiet() {
-	for _ in $(seq 30); do
-		[ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt "${LOAD_MAX:-60}" ] && return 0
+	for _ in $(seq 10); do
+		[ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt "${LOAD_MAX:-150}" ] && return 0
 		sleep 30
 	done
-	echo "$(date -u +%FT%TZ) load still $(sysctl -n vm.loadavg) after 15 min; running anyway" >> "$out/crashes.log"
+	echo "$(date -u +%FT%TZ) load still $(sysctl -n vm.loadavg) after 5 min; running anyway" >> "$out/crashes.log"
 }
 vm() { with_timeout "${VM_TIMEOUT:-600}" scripts/vm.sh "$@"; }
 
@@ -91,31 +92,35 @@ run_chunk() { # dir k mode iters flags...
 		stop_daemon
 }
 
-run() { # name mode iterations flags...
+# chunk_once NAME MODE ITERS FLAGS...: run the next chunk of a configuration
+# (resuming from the chunks already on disk). Returns 1 when it is complete.
+chunk_once() {
 	local name=$1 mode=$2 iters=$3
 	shift 3
 	local dir="$out/$name" k=0 done_n=0
 	mkdir -p "$dir"
-	echo "== $name ($mode, n=$iters in chunks of $chunk, warmpoold $*)"
-	# Resume: count rows already collected in finished chunks.
 	while [ -f "$dir/chunk-$k.csv" ]; do
 		done_n=$(( done_n + $(tail -n +2 "$dir/chunk-$k.csv" | wc -l) ))
 		k=$((k + 1))
 	done
-	while [ "$done_n" -lt "$iters" ]; do
-		local c=$(( iters - done_n < chunk ? iters - done_n : chunk ))
-		local tries=0
-		wait_quiet
-		until ensure_vm && run_chunk "$dir" "$k" "$mode" "$c" "$@"; do
-			rm -f "$dir/chunk-$k.csv" "$dir/chunk-$k.json"
-			tries=$((tries + 1))
-			echo "$(date -u +%FT%TZ) $name chunk $k failed (try $tries)" >> "$out/crashes.log"
-			[ "$tries" -lt 5 ] || { echo "$name chunk $k failed 5 times" >&2; exit 1; }
-		done
-		done_n=$(( done_n + c )); k=$((k + 1))
+	[ "$done_n" -lt "$iters" ] || return 1
+	local c=$(( iters - done_n < chunk ? iters - done_n : chunk ))
+	local tries=0
+	echo "== $name chunk $k ($mode, $done_n/$iters done, warmpoold $*)"
+	wait_quiet
+	until ensure_vm && run_chunk "$dir" "$k" "$mode" "$c" "$@"; do
+		rm -f "$dir/chunk-$k.csv" "$dir/chunk-$k.json"
+		tries=$((tries + 1))
+		echo "$(date -u +%FT%TZ) $name chunk $k failed (try $tries)" >> "$out/crashes.log"
+		[ "$tries" -lt 5 ] || { echo "$name chunk $k failed 5 times" >&2; exit 1; }
 	done
-	vm bin/linux/warmpool summarize -out "$out/$name.json" "$dir"/chunk-*.csv > /dev/null
-	python3 -c "import json;s=json.load(open('$out/$name.json'))['summary']['ready_to_first_exec_ms'];print('   ready_to_first_exec p50 %.1f ms  p99 %.1f ms  (n=%d)'%(s['p50_ms'],s['p99_ms'],s['n']))"
+	return 0
+}
+
+summarize_config() {
+	local name=$1
+	vm bin/linux/warmpool summarize -out "$out/$name.json" "$out/$name"/chunk-*.csv > /dev/null
+	python3 -c "import json;s=json.load(open('$out/$name.json'))['summary']['ready_to_first_exec_ms'];print('   $name ready_to_first_exec p50 %.1f ms  p99 %.1f ms  (n=%d)'%(s['p50_ms'],s['p99_ms'],s['n']))"
 }
 
 ensure_vm
@@ -130,13 +135,32 @@ vm scripts/setup-host.sh > /dev/null
 touch "$out/crashes.log"
 
 common=(-mem 256 -vcpus 1)
+# name mode iterations flags (one configuration per line)
+matrix() {
+	cat <<M
+cold cold $((n / 2)) ${common[*]} -pool 0
+restore-file restore $n ${common[*]} -pool 0 -backend file
+restore-uffd restore $n ${common[*]} -pool 0 -backend uffd
+restore-uffd-ws restore $n ${common[*]} -pool 0 -backend uffd -prefetch
+warm-file warm $n ${common[*]} -pool 4 -backend file
+warm-uffd warm $n ${common[*]} -pool 4 -backend uffd
+warm-uffd-ws warm $n ${common[*]} -pool 4 -backend uffd -prefetch
+M
+}
 want() { [ ${#configs[@]} -eq 0 ] && return 0; local x; for x in "${configs[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
 configs=("$@")
-want cold            && run cold            cold    "$((n / 2))" "${common[@]}" -pool 0
-want restore-file    && run restore-file    restore "$n" "${common[@]}" -pool 0 -backend file
-want restore-uffd    && run restore-uffd    restore "$n" "${common[@]}" -pool 0 -backend uffd
-want restore-uffd-ws && run restore-uffd-ws restore "$n" "${common[@]}" -pool 0 -backend uffd -prefetch
-want warm-file       && run warm-file       warm    "$n" "${common[@]}" -pool 4 -backend file
-want warm-uffd       && run warm-uffd       warm    "$n" "${common[@]}" -pool 4 -backend uffd
-want warm-uffd-ws    && run warm-uffd-ws    warm    "$n" "${common[@]}" -pool 4 -backend uffd -prefetch
+# Round-robin: one chunk per configuration per round, so every configuration
+# runs under the same mix of host load over time.
+progress=1
+while [ "$progress" = 1 ]; do
+	progress=0
+	while read -r name mode iters flags; do
+		want "$name" || continue
+		# shellcheck disable=SC2086 # flags are words
+		if chunk_once "$name" "$mode" "$iters" $flags < /dev/null; then progress=1; fi
+	done < <(matrix)
+done
+while read -r name _; do
+	want "$name" && summarize_config "$name" < /dev/null
+done < <(matrix)
 echo "crashes: $(grep -c unresponsive "$out/crashes.log" || true)"
