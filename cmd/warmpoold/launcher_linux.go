@@ -72,8 +72,18 @@ func (l launcher) Prepare(ctx context.Context, template string) error {
 	if t.WorkingSet > 0 {
 		return nil
 	}
+	// One recording at a time: the microVM cap leaves room for one outside
+	// the VM budget (main_linux.go), and each template prepares on its own.
+	select {
+	case recording <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-recording }()
 	return recordWorkingSet(ctx, l.m, template)
 }
+
+var recording = make(chan struct{}, 1)
 
 func (l launcher) Restore(ctx context.Context, template string, paused bool) (service.Machine, error) {
 	// A missing template is left to vm.Restore to report.

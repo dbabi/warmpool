@@ -339,7 +339,7 @@ func (p *Pool[T]) fill() time.Duration {
 		p.wg.Add(1)
 		go p.create()
 	}
-	if len(p.ready)+p.inflight >= p.cfg.Target {
+	if len(p.ready) >= p.cfg.Target { // full, not merely being filled: a create may defer or fail
 		p.exempt = false
 	}
 	return 0
@@ -354,7 +354,9 @@ func (p *Pool[T]) create() {
 	p.mu.Lock()
 	p.inflight--
 	if errors.Is(err, ErrDefer) {
-		p.retryAt = time.Now().Add(p.cfg.MinBackoff)
+		if t := time.Now().Add(p.cfg.MinBackoff); t.After(p.retryAt) {
+			p.retryAt = t // never cut short a failure's backoff
+		}
 		p.mu.Unlock()
 		p.kick()
 		return

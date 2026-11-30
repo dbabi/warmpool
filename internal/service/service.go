@@ -159,6 +159,8 @@ type Service struct {
 	shared *pool.Shared
 	places *fair // MaxSessions: sessions, Creates and Destroys in progress
 	units  *fair // MaxVMs
+	// prepareRetry is how long a failed Prepare waits before a miss retries it.
+	prepareRetry time.Duration
 
 	pmu    sync.Mutex
 	pools  map[string]*pool.Pool[Machine] // by template
@@ -250,7 +252,8 @@ func (s *Service) evict(template string) bool {
 		}
 		s.pmu.Unlock()
 	}
-	go func() { _ = s.destroyVM(m) }()
+	s.wg.Add(1) // the calling Create holds s.wg, so Close is not yet past its Wait
+	go func() { defer s.wg.Done(); _ = s.destroyVM(m) }()
 	return true
 }
 
@@ -262,7 +265,7 @@ func New(l Launcher, cfg Config) *Service {
 	if cfg.MaxSessions == 0 {
 		cfg.MaxSessions = 16
 	}
-	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}, pools: map[string]*pool.Pool[Machine]{}}
+	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}, pools: map[string]*pool.Pool[Machine]{}, prepareRetry: time.Minute}
 	s.places = newFair(cfg.MaxSessions)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	targets := map[string]int{}
@@ -279,6 +282,20 @@ func New(l Launcher, cfg Config) *Service {
 		s.shared = pool.NewShared(cfg.PoolConcurrency, cfg.RefillDelay)
 	}
 	s.floors = targets
+	if a := cfg.Auto; a != nil {
+		if a.Max <= 0 {
+			a.Max = 4
+		}
+		if a.Idle <= 0 {
+			a.Idle = time.Minute
+		}
+		if a.Forget <= 0 {
+			a.Forget = 10 * time.Minute
+		}
+		if a.Total <= 0 {
+			a.Total = a.Max + sum(targets)
+		}
+	}
 	if s.cfg.MaxVMs <= 0 {
 		s.cfg.MaxVMs = cfg.MaxSessions + max(cfg.PoolConcurrency, 1)
 		for _, n := range targets {
@@ -294,22 +311,7 @@ func New(l Launcher, cfg Config) *Service {
 			s.pools[name] = s.newPool(name, n)
 		}
 	}
-	if a := cfg.Auto; a != nil {
-		if a.Max <= 0 {
-			a.Max = 4
-		}
-		if a.Idle <= 0 {
-			a.Idle = time.Minute
-		}
-		if a.Forget <= 0 {
-			a.Forget = 10 * time.Minute
-		}
-		if a.Total <= 0 {
-			a.Total = a.Max
-			for _, n := range targets {
-				a.Total += n
-			}
-		}
+	if cfg.Auto != nil {
 		s.demand = map[string]*demand{}
 		now := time.Now()
 		for name := range s.pools {
@@ -374,6 +376,13 @@ func (s *Service) missed(template string, p *pool.Pool[Machine]) {
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
 	d := s.demand[template]
+	// A failed Prepare is retried here, before the ceiling check: an
+	// unprepared template's want may already sit at its ceiling.
+	if !d.prepared && !d.preparing && time.Since(d.failedAt) >= s.prepareRetry && s.ctx.Err() == nil {
+		d.preparing = true
+		s.wg.Add(1)
+		go s.prepare(template, p)
+	}
 	// While the template is unprepared its target stays 0, so count up
 	// from what earlier misses asked for.
 	cur := max(p.Stats().Target, d.want)
@@ -389,12 +398,6 @@ func (s *Service) missed(template string, p *pool.Pool[Machine]) {
 	d.want = cur + 1
 	if d.prepared {
 		p.SetTarget(d.want)
-		return
-	}
-	if !d.preparing && time.Since(d.failedAt) >= time.Minute && s.ctx.Err() == nil {
-		d.preparing = true
-		s.wg.Add(1)
-		go s.prepare(template, p)
 	}
 }
 
@@ -413,6 +416,15 @@ func (s *Service) prepare(template string, p *pool.Pool[Machine]) {
 		return
 	}
 	d.prepared = true
+	// Other pools may have grown while this one waited: stay within Total.
+	// (Its own misses counted only its want, never the other templates'.)
+	room := s.cfg.Auto.Total
+	for name, q := range s.pools {
+		if name != template {
+			room -= q.Stats().Target
+		}
+	}
+	d.want = max(0, min(d.want, room))
 	p.SetTarget(d.want)
 }
 
@@ -605,7 +617,7 @@ func (s *Service) admitErr(err error) error {
 // vm takes one of MaxVMs for a create of template, waiting in FIFO order
 // until deadline. Waiting first takes another template's idle pool VM.
 func (s *Service) vm(ctx context.Context, template string, deadline time.Time) error {
-	return s.units.take(ctx, deadline, func() { s.evict(template) })
+	return s.units.take(ctx, deadline, func() bool { return s.evict(template) })
 }
 
 // shutdownErr reports a failed Create as ErrShuttingDown once Close has
