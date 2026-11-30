@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,21 @@ func writeMemFile(t *testing.T, pages int) (string, []byte) {
 	return path, data
 }
 
+// noGC disables the garbage collector for the rest of the test. These
+// tests fault on memory that the same process serves through uffd, which
+// production never does (the faulting threads are Firecracker's). A
+// goroutine blocked in such a fault inside an assembly routine (memequal,
+// memmove) has no safe point, so a GC stop-the-world waits for it forever,
+// while the handler goroutine that would resolve the fault cannot run until
+// the stop-the-world ends.
+func noGC(t *testing.T) {
+	t.Helper()
+	old := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(old) })
+}
+
 func TestServesFaultsFromFile(t *testing.T) {
+	noGC(t)
 	const pages = 64
 	memPath, want := writeMemFile(t, pages)
 	sock := filepath.Join(t.TempDir(), "uffd.sock")
@@ -138,6 +153,7 @@ func TestServesFaultsFromFile(t *testing.T) {
 }
 
 func TestPrefetch(t *testing.T) {
+	noGC(t)
 	const pages = 16
 	memPath, want := writeMemFile(t, pages)
 	sock := filepath.Join(t.TempDir(), "uffd.sock")
@@ -178,6 +194,7 @@ func TestPrefetch(t *testing.T) {
 // TestPrefetchDuplicateHitsEEXIST forces the EEXIST path: the second
 // prefetch of the same page finds it populated, counts it and wakes.
 func TestPrefetchDuplicateHitsEEXIST(t *testing.T) {
+	noGC(t)
 	memPath, want := writeMemFile(t, 4)
 	sock := filepath.Join(t.TempDir(), "uffd.sock")
 	h, err := Listen(sock, memPath, Options{Prefetch: []uint64{0, 0}})
@@ -261,6 +278,7 @@ func TestRejectsOversizedRegion(t *testing.T) {
 // mapping, so the read raises SIGBUS) must stop this handler, not crash the
 // process and every other microVM's handler with it.
 func TestFaultingMemoryFileStopsHandler(t *testing.T) {
+	noGC(t)
 	memPath, _ := writeMemFile(t, 2)
 	sock := filepath.Join(t.TempDir(), "uffd.sock")
 	h, err := Listen(sock, memPath, Options{})
