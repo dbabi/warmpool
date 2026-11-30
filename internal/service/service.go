@@ -262,8 +262,17 @@ func (s *Service) with(id string, f func(*Session) error) error {
 	return f(sess)
 }
 
-// Get returns a session.
-func (s *Service) Get(id string) (*Session, error) { return s.get(id) }
+// Get returns a copy of a session with its machine info (phases, uffd
+// counters) read now rather than at creation.
+func (s *Service) Get(id string) (*Session, error) {
+	var out *Session
+	err := s.with(id, func(sess *Session) error {
+		out = &Session{ID: sess.ID, Template: sess.Template, Source: sess.Source, Created: sess.Created,
+			CreateNS: sess.CreateNS, Machine: sess.m.Info()}
+		return nil
+	})
+	return out, err
+}
 
 // List returns all sessions.
 func (s *Service) List() []*Session {

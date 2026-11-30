@@ -73,7 +73,11 @@ func (m *fakeMachine) Destroy() error {
 	m.l.live.Add(-1)
 	return nil
 }
-func (m *fakeMachine) Info() MachineInfo { return MachineInfo{Pid: 1} }
+func (m *fakeMachine) Info() MachineInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return MachineInfo{Pid: 1, Uffd: len(m.files)}
+}
 
 type fakeLauncher struct {
 	mu        sync.Mutex
@@ -183,6 +187,9 @@ func TestOps(t *testing.T) {
 	}
 	if err := s.PutFile(ctx, sess.ID, "/a", []byte("hi"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if g, err := s.Get(sess.ID); err != nil || g.Machine.Uffd != 1 || g.ID != sess.ID {
+		t.Fatalf("Get must refresh machine info: %+v %v", g, err)
 	}
 	if d, err := s.GetFile(ctx, sess.ID, "/a"); err != nil || string(d) != "hi" {
 		t.Fatalf("%q %v", d, err)

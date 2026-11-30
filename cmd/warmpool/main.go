@@ -53,6 +53,7 @@ type sample struct {
 	Destroy  time.Duration
 	ServerNS time.Duration // server-side create time
 	Phases   []service.Phase
+	Uffd     map[string]any // uffd counters after the first exec
 }
 
 func bench(args []string) error {
@@ -100,6 +101,11 @@ func bench(args []string) error {
 			_ = c.Destroy(ctx, sess.ID)
 			return fmt.Errorf("iteration %d exec: %v %+v", i, err, res)
 		}
+		var uf map[string]any
+		if after, err := c.Get(ctx, sess.ID); err == nil {
+			uf, _ = after.Machine.Uffd.(map[string]any)
+		}
+		t2b := time.Now()
 		if err := c.Destroy(ctx, sess.ID); err != nil {
 			return fmt.Errorf("iteration %d destroy: %w", i, err)
 		}
@@ -111,7 +117,7 @@ func bench(args []string) error {
 			continue
 		}
 		samples = append(samples, sample{Iter: i - *warmup, Source: sess.Source, Create: t1.Sub(t0), Exec: t2.Sub(t1),
-			Ready: t2.Sub(t0), Destroy: t3.Sub(t2), ServerNS: sess.CreateNS, Phases: sess.Machine.Phases})
+			Ready: t2.Sub(t0), Destroy: t3.Sub(t2b), ServerNS: sess.CreateNS, Phases: sess.Machine.Phases, Uffd: uf})
 	}
 	sum := map[string]stats.Summary{
 		"ready_to_first_exec": stats.Summarize(pick(samples, func(s sample) time.Duration { return s.Ready })),
@@ -153,6 +159,10 @@ func bench(args []string) error {
 	for _, p := range phaseNames {
 		header = append(header, "phase_"+p+"_ms")
 	}
+	uffdCols := []string{"faults", "pages_copied", "pages_zero", "pages_prefetched", "eexist"}
+	for _, u := range uffdCols {
+		header = append(header, "uffd_"+u)
+	}
 	_ = w.Write(header)
 	for _, s := range samples {
 		row := []string{strconv.Itoa(s.Iter), string(s.Source), ms(s.Create), ms(s.Exec), ms(s.Ready), ms(s.Destroy), ms(s.ServerNS)}
@@ -162,6 +172,13 @@ func bench(args []string) error {
 		}
 		for _, p := range phaseNames {
 			row = append(row, ms(got[p]))
+		}
+		for _, u := range uffdCols {
+			v := ""
+			if f, ok := s.Uffd[u].(float64); ok {
+				v = strconv.FormatFloat(f, 'f', 0, 64)
+			}
+			row = append(row, v)
 		}
 		_ = w.Write(row)
 	}

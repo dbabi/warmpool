@@ -90,6 +90,13 @@ func (c *Client) Create(ctx context.Context, template string, mode service.Mode)
 	return &s, err
 }
 
+// Get returns a session with current machine info.
+func (c *Client) Get(ctx context.Context, id string) (*service.Session, error) {
+	var s service.Session
+	err := c.do(ctx, "GET", "/v1/sessions/"+url.PathEscape(id), nil, &s)
+	return &s, err
+}
+
 // Exec runs argv in a session.
 func (c *Client) Exec(ctx context.Context, id string, r service.ExecRequest) (*service.ExecResult, error) {
 	var res service.ExecResult
