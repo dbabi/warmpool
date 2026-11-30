@@ -7,16 +7,19 @@
 # directly in nested-VM latency). If the VM dies (macOS Hypervisor.framework
 # abort, see results/hvf-crash/), the crash is logged, the VM is restarted
 # and the chunk is rerun. Chunks are merged with `warmpool summarize`.
+# Rerunning into the same out dir resumes; it stops if a chunk there came
+# from another build or config.
 #
 # Usage: scripts/bench-matrix.sh <out-dir-inside-repo> [n] [chunk] [configs...]
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# Physical paths: the VM mounts the repo by its real path, not via symlinks.
+cd -P "$(dirname "$0")/.."
 out=${1:?out dir}
 n=${2:-100}
 chunk=${3:-10}
 shift $(( $# < 3 ? $# : 3 ))
 mkdir -p "$out"
-out=$(cd "$out" && pwd)
+out=$(cd -P "$out" && pwd -P)
 case "$out" in "$PWD"/*) ;; *) echo "out dir must be inside the repo (shared with the VM)" >&2; exit 2 ;; esac
 
 # with_timeout SECONDS CMD...: macOS has no timeout(1), and limactl ignores
@@ -60,15 +63,55 @@ wait_quiet() {
 }
 vm() { with_timeout "${VM_TIMEOUT:-600}" scripts/vm.sh "$@"; }
 
+# vm_up: the VM answers. Remember the process that runs it (macOS crash
+# reports name it as responsiblePid) and when it last answered.
+seen=$(mktemp /tmp/warmpool-seen.XXXXXX)
+trap 'rm -f "$seen"' EXIT
+vz_pid=""
+vm_up() {
+	vz_pid=$(cat ~/.lima/warmpool/vz.pid 2>/dev/null || true)
+	touch "$seen"
+}
+
+# crash_report: the name of this VM's crash report, waiting up to a minute
+# for ReportCrash to write it. Other workflows' Lima VMs crash too, so only a
+# report newer than the VM's last answer that names its process counts.
+crash_report() {
+	local f
+	if [ -n "$vz_pid" ]; then
+		for _ in $(seq 12); do
+			f=$(find ~/Library/Logs/DiagnosticReports -maxdepth 1 -name 'com.apple.Virtualization.VirtualMachine-*.ips' -newer "$seen" \
+				-exec grep -lE "\"responsiblePid\" : $vz_pid([^0-9]|\$)" {} + 2>/dev/null | sort | tail -1 || true)
+			[ -z "$f" ] || { basename "$f"; return 0; }
+			sleep 5
+		done
+	fi
+	echo none
+}
+
+# ensure_vm [start]: make sure the VM answers, restarting it if not. A VM
+# that stops answering during the run is logged as a crash (counted at the
+# end). One that is down at the start may just be stopped (BRIEF rule 3), so
+# the first call passes "start" and that is not counted.
 ensure_vm() {
+	# `limactl start` on a missing instance creates one from Lima's default
+	# template (no nested virt, home mounted), so require ours to exist.
+	limactl list -q 2>/dev/null | grep -x warmpool > /dev/null ||
+		{ echo "no Lima instance warmpool; create it: limactl create --name=warmpool lima/warmpool.yaml" >&2; exit 1; }
 	if with_timeout 30 limactl shell warmpool true 2>/dev/null; then
+		vm_up
 		return 0
 	fi
-	echo "$(date -u +%FT%TZ) VM unresponsive; latest report: $(/bin/ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -m1 Virtualization || echo none)" | tee -a "$out/crashes.log" >&2
+	if [ "${1:-}" = start ]; then
+		echo "$(date -u +%FT%TZ) VM not running at start; starting it" | tee -a "$out/crashes.log" >&2
+	else
+		echo "$(date -u +%FT%TZ) VM unresponsive; report: $(crash_report)" | tee -a "$out/crashes.log" >&2
+	fi
 	for attempt in 1 2 3 4; do
 		limactl stop -f warmpool > /dev/null 2>&1 || true
 		until [ "$(memory_pressure -Q | awk '/percentage/{print $5+0}')" -ge 25 ]; do sleep 10; done
 		if limactl start warmpool --tty=false > /dev/null 2>&1 && with_timeout 30 limactl shell warmpool true; then
+			vm_up
 			echo "$(date -u +%FT%TZ) VM restarted (attempt $attempt)" >> "$out/crashes.log"
 			vm scripts/setup-host.sh > /dev/null
 			return 0
@@ -90,11 +133,20 @@ stop_daemon() {
 	vm bash -c 'pkill -TERM -x warmpoold || true; for i in $(seq 100); do pgrep -x warmpoold >/dev/null || exit 0; sleep 0.2; done; echo "daemon still running" >&2'
 }
 
+# chunk_id FLAGS...: what chunks must share to be merged: the daemon flags and
+# the binaries they ran (the agent is also in the rootfs and the templates,
+# which build.sh rebuilds with it).
+chunk_id() {
+	echo "config: warmpoold $*"
+	echo "build: $( (cd bin/linux && shasum -a 256 warmpoold warmpool warmpool-agent) | shasum -a 256 | cut -c1-16)"
+}
+
 run_chunk() { # dir k mode iters flags...
 	local dir=$1 k=$2 mode=$3 iters=$4
 	shift 4
 	{
-		echo "config: warmpoold $*"
+		chunk_id "$@"
+		echo "source: $(git describe --always --dirty)"
 		echo "mac_load_before: $(sysctl -n vm.loadavg)"
 	} > "$dir/chunk-$k.env"
 	start_daemon "$@" &&
@@ -106,12 +158,18 @@ run_chunk() { # dir k mode iters flags...
 
 # chunk_once NAME MODE ITERS FLAGS...: run the next chunk of a configuration
 # (resuming from the chunks already on disk). Returns 1 when it is complete.
+# Exits if a chunk on disk has another chunk_id: merging it would mix builds.
 chunk_once() {
 	local name=$1 mode=$2 iters=$3
 	shift 3
-	local dir="$out/$name" k=0 done_n=0
+	local dir="$out/$name" k=0 done_n=0 id
+	id=$(chunk_id "$@")
 	mkdir -p "$dir"
 	while [ -f "$dir/chunk-$k.csv" ]; do
+		if [ "$(grep -E '^(config|build): ' "$dir/chunk-$k.env" 2>/dev/null)" != "$id" ]; then
+			echo "$dir/chunk-$k.env: not from this build and config; use a new out dir" >&2
+			exit 1
+		fi
 		done_n=$(( done_n + $(tail -n +2 "$dir/chunk-$k.csv" | wc -l) ))
 		k=$((k + 1))
 	done
@@ -135,14 +193,15 @@ summarize_config() {
 	python3 -c "import json;s=json.load(open('$out/$name.json'))['summary']['ready_to_first_exec_ms'];print('   $name ready_to_first_exec p50 %.1f ms  p99 %.1f ms  (n=%d)'%(s['p50_ms'],s['p99_ms'],s['n']))"
 }
 
-ensure_vm
+ensure_vm start
+# One entry per run (a resumed run adds one); each chunk-k.env names its build.
 {
 	echo "date: $(date -u +%FT%TZ)"
 	echo "mac: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cpus, macOS $(sw_vers -productVersion)"
 	# shellcheck disable=SC2016 # expands in the VM
 	vm bash -c 'echo "vm: $(uname -r), $(nproc) vcpus, $(free -m | awk "/Mem/{print \$2}") MiB"; /srv/warmpool/bin/firecracker --version | head -1'
-	echo "commit: $(git rev-parse --short HEAD)"
-} > "$out/ENV.txt"
+	echo "commit: $(git describe --always --dirty)"
+} >> "$out/ENV.txt"
 vm scripts/setup-host.sh > /dev/null
 touch "$out/crashes.log"
 

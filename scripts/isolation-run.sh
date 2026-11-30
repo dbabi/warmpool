@@ -3,11 +3,16 @@
 # Usage: scripts/isolation-run.sh <out-prefix-inside-repo> [n]
 # Retries up to 3 times if the VM dies mid-run (results/hvf-crash/).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# Physical paths: the VM mounts the repo by its real path, not via symlinks.
+cd -P "$(dirname "$0")/.."
 prefix=${1:?out prefix}
 n=${2:-8}
 mkdir -p "$(dirname "$prefix")"
-abs="$(cd "$(dirname "$prefix")" && pwd)/$(basename "$prefix")"
+abs="$(cd -P "$(dirname "$prefix")" && pwd -P)/$(basename "$prefix")"
+# `limactl start` on a missing instance creates one from Lima's default
+# template (no nested virt, home mounted), so require ours to exist.
+limactl list -q 2>/dev/null | grep -x warmpool > /dev/null ||
+	{ echo "no Lima instance warmpool; create it: limactl create --name=warmpool lima/warmpool.yaml" >&2; exit 1; }
 for try in 1 2 3; do
 	if ! limactl shell warmpool true 2>/dev/null; then
 		limactl stop -f warmpool > /dev/null 2>&1 || true
