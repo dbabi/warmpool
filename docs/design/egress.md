@@ -1,6 +1,6 @@
 # Brokered egress for warmpool sessions
 
-Design for issue #6. Status: proposed, not built.
+Design for issue #6. Status: decided (W0, DECISIONS.md, 2026-11-30); being built in the steps of section 11.
 
 Sources: warmpool at `6624687`, agent-gateway at `7bd9083` (GitHub main), and agentbox at `fb5f5e8` (a local read-only checkout). Line numbers refer to those commits. Nothing was run or measured for this document. Every number marked "expected" is a target for section 10. This design started from the "tap-first" draft for #6. Section 12 lists what review of that draft changed.
 
@@ -129,10 +129,11 @@ Proposed new text for DECISIONS.md:10-11:
 
 About 450 lines plus tests, in pure Go. It reuses, with attribution, agentbox's `peerUID` (`internal/broker/peer_linux.go:10-32`) and refusal drain (`internal/broker/conn.go:95-106`). It also reuses agent-gateway's tunnel copy (`internal/egress/proxy.go:259-302`) and key shape (`internal/canary/canary.go:22-44`). All of these are Apache-2.0, from the same owner.
 
-- **`Bind(nsPath) (*Endpoint, error)`** runs at refill. A new goroutine calls `runtime.LockOSThread` and never unlocks, so Go ends that thread when the goroutine returns. The goroutine:
+- **`Bind(nsPath) (*Endpoint, error)`** runs at refill. A new goroutine calls `runtime.LockOSThread`, notes its own netns, and then:
   1. opens `/var/run/netns/warmpool-<id>` and calls `setns(CLONE_NEWNET)`;
   2. creates two sockets with `socket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC)`;
-  3. binds them to 172.16.0.1:18151 and 172.16.0.1:18152, and does not call `listen()`.
+  3. binds them to 172.16.0.1:18151 and 172.16.0.1:18152, and does not call `listen()`;
+  4. switches the thread back to the host netns, then unlocks it. If that fails, the thread stays locked and ends with the goroutine.
 
   `SOCK_CLOEXEC` matters. warmpoold execs `jailer`, `ip` and `cp` all the time, and a child that inherits one of these sockets would keep the namespace alive.
 - **`(*Endpoint).Arm(relay, name)`** runs at the claim. It calls `listen(fd, 128)` and `net.FileListener` on both sockets, then starts one accept loop per port.
@@ -197,7 +198,7 @@ A socket holds a reference to its network namespace. So a namespace outlives `ip
 The rules:
 
 1. **One owner.** Only warmpoold, and the Firecracker inside the namespace, hold sockets in a session namespace. The gateway holds none, because its side is Unix sockets. This is one reason why passing the sockets to the gateway was rejected (section 3.4).
-2. **No inheritance, no stray thread.** Every in-namespace socket has `SOCK_CLOEXEC`. The Bind thread exits after the bind. No other goroutine runs on a thread in a session namespace.
+2. **No inheritance, no stray thread.** Every in-namespace socket has `SOCK_CLOEXEC`. After the bind, the Bind thread switches back to the host netns before it unlocks. Leaving it locked so that Go ends it is not enough: Go never ends the process's main thread, it only parks it, and a main thread parked in a session's netns keeps that netns alive (section 12, item 6). No other goroutine runs on a thread in a session namespace.
 3. **Every socket is tracked**: the two listeners, and the guest side of each relayed connection.
 4. **A graceful close happens only after the guest's FIN.** The relay closes a guest-side socket gracefully only after it has read the guest's EOF. Just before that `close()`, it sets `TCP_USER_TIMEOUT` to 5 s. So the LAST_ACK orphan that can follow lives at most 5 s if the guest dies. A guest that never closes keeps its socket, within its caps, until Destroy.
 5. **Every other close is abortive.** `SO_LINGER` is on with 0 s, so `close()` sends a RST and frees the socket at once. That covers errors, refusals after their drain, and `ep.Close()`.
@@ -694,3 +695,4 @@ Each step is one PR, with its own done-when. Steps 2-6 are in agent-gateway. Ste
    - Destroy no longer waits for the revoke's ack.
    - warmpoold no longer logs one line per refusal.
    - The stale-ARP stall is now described as up to about 50 s, to be measured.
+6. **Found while building W2 (#35): the Bind thread must switch back.** The reviewed text had the Bind thread lock itself and never unlock, so that Go would end it. Go parks the process's main thread instead of ending it. In the Lima VM, 1 in 5 `-race` runs of the root-only test left a thread in the session's netns: the test's own netns helper had run on the main thread. `internal/egress` now switches the thread back to the host netns and then unlocks it (sections 4.1 and 4.5).

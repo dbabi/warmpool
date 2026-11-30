@@ -8,7 +8,11 @@ Each entry: what was decided, and why. Newest last.
 one VM of its own at a time (4 vCPUs, 6 GiB), started only when at least 25% of memory is
 free, and stopped when not in use. Its VMs, containers and temp files are named
 `warmpool*`. It never stops or kills VMs, containers or processes it did not start. Its own
-listeners use 127.0.0.1:18150-18159 or Unix sockets. The project stays under 30 GB of disk.
+listeners use 127.0.0.1:18150-18159 or Unix sockets. With egress on (#6), warmpoold also
+listens on 172.16.0.1:18151 and 172.16.0.1:18152 inside each session's network namespace,
+and nowhere else: only that session's guest can reach them (2026-11-30, "Egress").
+`warmpool isolation -egress` lists the listeners in the host namespace and in every session
+namespace. The project stays under 30 GB of disk.
 Probes and tests touch only this machine and its own sandboxes, with fake credentials
 and capped resource tests. Scripts refer to this as "the shared-host rule".
 
@@ -385,3 +389,53 @@ nothing but the kernel's zero page. With these flags the isolation check passes 
 checks with 8 sessions (`results/isolation/2026-11-30-n8-file-running.txt`). MemAvailable
 is a noisy measure for small pools (warm-best at pool 4 dropped it by 85 and by 17 MiB in
 two runs), while PSS and anonymous memory agree across runs to 0.2 MiB.
+
+**Egress: each session's tap, relayed to agent-gateway (#6, W0; design in
+`docs/design/egress.md`).** A guest reaches two endpoints on the gateway address its `ip=`
+argument already gives it: 172.16.0.1:18151 (a CONNECT proxy) and 172.16.0.1:18152 (the model
+API). warmpoold binds their sockets inside the session's netns at refill and calls `listen()`
+at the claim, after Init. So a pool VM, and code resumed from a client's saved template, meets
+a closed port, and no key exists before the claim. warmpoold copies each connection byte for
+byte to the session's own Unix sockets on agent-gateway. agent-gateway runs beside it as an
+unprivileged user, holds the real keys, and accepts on a session's socket only that
+session's placeholder key. warmpoold parses nothing, holds no real key, and never starts the
+gateway. Each connection's identity comes from the endpoint it arrived on: its netns, then a
+socket path warmpoold builds from the VM id. So a key copied into a saved template does not
+work from a clone. Rejected:
+- vsock: it needs a TCP forwarder in the guest, so new templates, and every template a
+  client saved lacks it. Firecracker also resets vsock at `POST /snapshot`, which would cut
+  every tunnel.
+- A route or NAT out of the netns with a filter: allowlists name hosts, CDNs share
+  addresses, and the guest would need DNS and a real key.
+- A broker inside warmpoold, adapted from agent-gateway: root would parse guest HTTP and TLS
+  and hold the real keys.
+
+**The listener rule gains the session endpoints.** The rule above named only 127.0.0.1 and
+Unix sockets. The two endpoints are neither, so the rule now says so in writing. A socket
+made in netns `warmpool-<id>` exists only there. That netns holds only lo and tap0, nothing
+is routed in or out, and Lima forwards no port, so only that one guest, and root processes
+that enter the netns, can reach it. That is narrower than loopback, which every process in
+the Lima VM can reach. The cost is attack surface for guest code: the relay, which parses
+nothing and answers only fixed refusal bytes, and agent-gateway, which parses every request
+(design, sections 7.3 and 7.9). Root warmpoold dials paths in a dir that the gateway's uid
+owns. So after each dial it requires `SO_PEERCRED` to be the gateway's uid, never 0;
+otherwise a gateway bug could link a socket to warmpoold's own API.
+
+**agent-gateway prerequisites are hard ones.** warmpoold registers no session with a gateway
+whose `hello` lacks any of these features:
+- `admin`: agent-gateway#15, amended so that the caller picks the key, which survives a
+  gateway restart.
+- `session_sockets`: per-session sockets that accept only their own key.
+- `deny_bounds`: agent-gateway#28, plus rotation of the audit log.
+- `body_shares`: agent-gateway#29.
+- `own_addrs`: refuse the host's own addresses and denied prefixes.
+
+The relay bounds connections, not requests. Without `deny_bounds` and `body_shares`, one
+guest could fill the audit disk or stall every session's model calls.
+
+**Netns work switches the thread back.** `internal/egress` runs code in a session's netns on
+a locked thread. It switches that thread back to the host netns before it unlocks it.
+Leaving the thread locked so that Go would end it (the design's first text) fails on the
+main thread: Go parks the main thread instead of ending it, and a main thread parked in a
+session's netns keeps that netns alive. That showed up in 1 of 5 `-race` runs of the
+root-only test.
