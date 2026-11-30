@@ -21,6 +21,11 @@ type Config struct {
 	Concurrency int           // parallel Creates during refill (default 1)
 	MinBackoff  time.Duration // after a failed Create (default 50ms)
 	MaxBackoff  time.Duration // cap on the doubling backoff (default 5s)
+	// RefillDelay holds refills for this long after a hit, so the refill
+	// (a full restore) does not compete for CPU with the claimed item while
+	// it is being activated and used for the first time. Misses refill at
+	// once: the pool is empty then.
+	RefillDelay time.Duration
 }
 
 // Stats is a snapshot of pool counters.
@@ -48,6 +53,7 @@ type Pool[T any] struct {
 	closed   bool
 	backoff  time.Duration
 	retryAt  time.Time
+	holdTill time.Time
 	stats    Stats
 
 	ctx    context.Context
@@ -98,11 +104,18 @@ func (p *Pool[T]) Get(ctx context.Context) (item T, hit bool, err error) {
 		p.ready[0] = zero
 		p.ready = p.ready[1:]
 		p.stats.Hits++
+		if d := p.cfg.RefillDelay; d > 0 {
+			p.holdTill = time.Now().Add(d)
+			p.mu.Unlock()
+			time.AfterFunc(d, p.kick)
+			return item, true, nil
+		}
 		p.mu.Unlock()
 		p.kick()
 		return item, true, nil
 	}
 	p.stats.Misses++
+	p.holdTill = time.Time{}
 	p.mu.Unlock()
 	p.kick()
 	item, err = p.f.Create(ctx)
@@ -171,8 +184,12 @@ func (p *Pool[T]) fill() time.Duration {
 	if p.closed {
 		return 0
 	}
-	if now := time.Now(); now.Before(p.retryAt) {
+	now := time.Now()
+	if now.Before(p.retryAt) {
 		return p.retryAt.Sub(now)
+	}
+	if now.Before(p.holdTill) {
+		return p.holdTill.Sub(now)
 	}
 	for len(p.ready)+p.inflight < p.cfg.Target && p.inflight < p.cfg.Concurrency {
 		p.inflight++

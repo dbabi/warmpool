@@ -55,7 +55,9 @@ type Config struct {
 	DefaultTemplate string
 	PoolSize        int
 	PoolConcurrency int
-	MaxSessions     int
+	// RefillDelay holds pool refills after a hit (see pool.Config).
+	RefillDelay time.Duration
+	MaxSessions int
 	// CreateTimeout bounds restore/boot plus activation.
 	CreateTimeout time.Duration
 }
@@ -137,7 +139,7 @@ func New(l Launcher, cfg Config) *Service {
 	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}}
 	if cfg.PoolSize > 0 && cfg.DefaultTemplate != "" {
 		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate},
-			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency})
+			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
 	}
 	return s
 }

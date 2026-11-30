@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -265,8 +266,12 @@ func (m *Manager) spawn(mc *Machine) error {
 
 	sock := m.cfg.hostPath(mc.ID, jailAPI)
 	deadline := time.Now().Add(5 * time.Second)
+	// Wait for a successful connect, not just the socket file: Firecracker
+	// creates the file at bind() and accepts only after listen(), so a
+	// request in between fails with ECONNREFUSED.
 	for {
-		if _, err := os.Stat(sock); err == nil {
+		if c, err := net.DialTimeout("unix", sock, time.Second); err == nil {
+			c.Close()
 			break
 		}
 		select {
@@ -275,7 +280,7 @@ func (m *Manager) spawn(mc *Machine) error {
 		default:
 		}
 		if time.Now().After(deadline) {
-			return errors.New("firecracker API socket did not appear")
+			return errors.New("firecracker API socket did not accept connections")
 		}
 		time.Sleep(200 * time.Microsecond)
 	}

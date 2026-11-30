@@ -33,6 +33,7 @@ func main() {
 		rootfs   = flag.String("rootfs", "/srv/warmpool/images/rootfs.ext4", "base rootfs")
 		poolSize = flag.Int("pool", 4, "warm pool size (0 disables)")
 		poolPar  = flag.Int("pool-concurrency", 2, "parallel restores while refilling")
+		refillD  = flag.Duration("refill-delay", 0, "hold pool refills this long after a hit, so they do not compete with the claimed VM")
 		maxSess  = flag.Int("max-sessions", 16, "concurrent sessions")
 		memMiB   = flag.Int("mem", 256, "guest memory MiB")
 		vcpus    = flag.Int("vcpus", 1, "guest vCPUs")
@@ -74,7 +75,7 @@ func main() {
 		}
 	}
 	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize,
-		PoolConcurrency: *poolPar, MaxSessions: *maxSess})
+		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

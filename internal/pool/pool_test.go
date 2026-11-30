@@ -233,3 +233,39 @@ func TestZeroTargetIsPassThrough(t *testing.T) {
 		t.Fatalf("zero-target pool filled: %+v", s)
 	}
 }
+
+func TestRefillDelayAfterHit(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 2, RefillDelay: 80 * time.Millisecond})
+	defer p.Close()
+	_ = p.WaitReady(context.Background(), 2)
+	it, hit, _ := p.Get(context.Background())
+	if !hit {
+		t.Fatal("want hit")
+	}
+	f.Destroy(it)
+	// A second hit inside the window must not trigger a refill either.
+	time.Sleep(40 * time.Millisecond)
+	it2, _, _ := p.Get(context.Background())
+	f.Destroy(it2)
+	time.Sleep(40 * time.Millisecond)
+	if s := p.Stats(); s.Created != 2 || s.Inflight != 0 {
+		t.Fatalf("refill started inside the hold window: %+v", s)
+	}
+	waitFor(t, "refill after hold", func() bool { return p.Stats().Ready == 2 })
+}
+
+func TestMissClearsRefillHold(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 1, RefillDelay: time.Hour})
+	defer p.Close()
+	_ = p.WaitReady(context.Background(), 1)
+	a, _, _ := p.Get(context.Background())   // hit: hold for an hour
+	b, hit, _ := p.Get(context.Background()) // miss: pool empty, must refill now
+	if hit {
+		t.Fatal("want miss")
+	}
+	f.Destroy(a)
+	f.Destroy(b)
+	waitFor(t, "refill after miss", func() bool { return p.Stats().Ready == 1 })
+}
