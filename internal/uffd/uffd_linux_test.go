@@ -120,12 +120,11 @@ func TestServesFaultsFromFile(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("faults not served; stats %+v err %v", h.Stats(), h.Err())
 	}
-	// The faulting thread wakes inside the ioctl, before the handler bumps
-	// its counter for that page, so the last count can lag the read.
+	// Close waits for the serve loop to exit, so the counters are final:
+	// the faulting thread wakes inside the ioctl, before the handler counts
+	// the page, and a duplicate event may still be in flight until then.
+	h.Close()
 	st := h.Stats()
-	for deadline := time.Now().Add(5 * time.Second); st.Copied+st.Zero < pages && time.Now().Before(deadline); st = h.Stats() {
-		time.Sleep(time.Millisecond)
-	}
 	// A fault can be reported twice: a signal (Go's async preemption uses
 	// SIGURG) interrupts the blocked thread, the fault restarts, and the
 	// kernel queues a second event, which the handler resolves with EEXIST.
@@ -168,12 +167,37 @@ func TestPrefetch(t *testing.T) {
 	if !bytes.Equal(mem, want) {
 		t.Fatal("memory wrong")
 	}
+	h.Close() // final counters, as above
 	st := h.Stats()
-	for deadline := time.Now().Add(5 * time.Second); st.Copied+st.Zero < pages && time.Now().Before(deadline); st = h.Stats() {
-		time.Sleep(time.Millisecond)
-	}
 	// Prefetched pages never fault; every other page faults at least once.
 	if st.Faults < pages-uint64(len(pre)) || st.Faults != st.Copied+st.Zero+st.Exists-uint64(len(pre)) {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+// TestPrefetchDuplicateHitsEEXIST forces the EEXIST path: the second
+// prefetch of the same page finds it populated, counts it and wakes.
+func TestPrefetchDuplicateHitsEEXIST(t *testing.T) {
+	memPath, want := writeMemFile(t, 4)
+	sock := filepath.Join(t.TempDir(), "uffd.sock")
+	h, err := Listen(sock, memPath, Options{Prefetch: []uint64{0, 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	fd, mem := newUffd(t, 4*4096)
+	defer unix.Close(fd)
+	sendHandshake(t, sock, fd, []Region{{BaseHostVirtAddr: uint64(uintptr(unsafe.Pointer(&mem[0]))), Size: 4 * 4096, PageSize: 4096}})
+	<-h.Ready()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.Stats().Prefetched < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !bytes.Equal(mem[:4096], want[:4096]) {
+		t.Fatal("page 0 wrong")
+	}
+	h.Close()
+	if st := h.Stats(); st.Prefetched != 2 || st.Exists != 1 || st.Copied != 1 || st.Faults != 0 {
 		t.Fatalf("stats %+v", st)
 	}
 }

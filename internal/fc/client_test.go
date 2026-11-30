@@ -110,3 +110,31 @@ func TestClientError(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestState(t *testing.T) {
+	dir, err := os.MkdirTemp("", "warmpool-fc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "api.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/" {
+			w.WriteHeader(400)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"x","state":"Paused","vmm_version":"1.18.0","app_name":"Firecracker"}`))
+	})}
+	go func() { _ = srv.Serve(l) }()
+	defer srv.Close()
+	c := New(sock)
+	defer c.Close()
+	st, err := c.State(context.Background())
+	if err != nil || st != "Paused" {
+		t.Fatalf("%q %v", st, err)
+	}
+}

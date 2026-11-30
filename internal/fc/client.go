@@ -164,6 +164,30 @@ func (c *Client) PutEntropy(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "/entropy", map[string]any{})
 }
 
+// State returns the instance state from GET / ("Not started", "Running",
+// "Paused").
+func (c *Client) State(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://firecracker/", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("firecracker GET /: %w", err)
+	}
+	defer resp.Body.Close()
+	var info struct {
+		State string `json:"state"`
+	}
+	if resp.StatusCode/100 != 2 {
+		return "", &APIError{Method: "GET", Path: "/", Status: resp.StatusCode}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info); err != nil {
+		return "", fmt.Errorf("firecracker GET /: %w", err)
+	}
+	return info.State, nil
+}
+
 // Start boots a configured microVM.
 func (c *Client) Start(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "/actions", map[string]string{"action_type": "InstanceStart"})

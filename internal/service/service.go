@@ -142,9 +142,15 @@ type Service struct {
 type poolFactory struct {
 	l        Launcher
 	template string
+	timeout  time.Duration // bounds restore + warm, like Create does for claims
 }
 
 func (f poolFactory) Create(ctx context.Context) (Machine, error) {
+	// The pool's own ctx ends only at Close; a guest that stops answering
+	// during Warm must fail this create (the pool backs off) instead of
+	// pinning a refill worker.
+	ctx, cancel := context.WithTimeout(ctx, f.timeout)
+	defer cancel()
 	m, err := f.l.Restore(ctx, f.template, true)
 	if err != nil {
 		return nil, err
@@ -168,7 +174,7 @@ func New(l Launcher, cfg Config) *Service {
 	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if cfg.PoolSize > 0 && cfg.DefaultTemplate != "" {
-		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate},
+		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate, cfg.CreateTimeout},
 			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
 	}
 	return s
@@ -273,10 +279,16 @@ func (s *Service) obtain(ctx context.Context, template string, mode Mode) (Machi
 		m, err := s.l.Boot(ctx)
 		return m, SourceCold, err
 	case mode == ModeAuto && s.pool != nil && template == s.cfg.DefaultTemplate:
-		m, hit, err := s.pool.Get(ctx)
-		if hit {
-			return m, SourceWarm, err
+		m, hit, err := s.pool.TryGet()
+		if err != nil {
+			return nil, SourceWarm, err
 		}
+		if hit {
+			return m, SourceWarm, nil
+		}
+		// Miss: restore for this request without Warm, which would put the
+		// pool's prewarm (and a pause) on the request path.
+		m, err = s.l.Restore(ctx, template, true)
 		return m, SourceRestore, err
 	default:
 		m, err := s.l.Restore(ctx, template, true)

@@ -32,8 +32,14 @@ func TestPrewarmKeepRunning(t *testing.T) {
 		if err := mc.Prewarm(ctx, WarmupCommands, keep); err != nil {
 			t.Fatal(err)
 		}
-		if mc.paused.Load() == keep {
-			t.Fatalf("keep=%v: paused=%v after Prewarm", keep, mc.paused.Load())
+		want := map[bool]string{false: "Paused", true: "Running"}[keep]
+		if st, err := mc.State(ctx); err != nil || st != want || mc.paused.Load() == keep {
+			t.Fatalf("keep=%v: Firecracker state %q (err %v), paused flag %v", keep, st, err, mc.paused.Load())
+		}
+		for _, p := range mc.Phases {
+			if p.Name == "resume" {
+				t.Fatalf("keep=%v: Prewarm recorded a session resume phase", keep)
+			}
 		}
 		before := len(mc.Phases)
 		if err := mc.Resume(ctx); err != nil {

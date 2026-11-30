@@ -46,7 +46,10 @@ func (m *fakeMachine) Resume(context.Context) error {
 	m.paused = false
 	return nil
 }
-func (m *fakeMachine) Warm(context.Context) error {
+func (m *fakeMachine) Warm(ctx context.Context) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("warm without a deadline: the host must bound every guest op")
+	}
 	if !m.paused {
 		return errors.New("warm on a running machine")
 	}
@@ -696,6 +699,14 @@ func TestPoolItemsAreWarmed(t *testing.T) {
 	r, err := s.Create(context.Background(), "", ModeRestore)
 	if err != nil || r.m.(*fakeMachine).warmed {
 		t.Fatalf("on-demand restore must not be warmed: %v", err)
+	}
+	// An auto-mode pool miss restores for the request and must not warm.
+	miss, err := s.Create(context.Background(), "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if miss.Source == SourceRestore && miss.m.(*fakeMachine).warmed {
+		t.Fatal("pool miss was warmed on the request path")
 	}
 }
 

@@ -436,11 +436,17 @@ func (mc *Machine) Resume(ctx context.Context) error {
 // while it waits (results/pause-age-2026-11-30).
 func (mc *Machine) Prewarm(ctx context.Context, argvs [][]string, keepRunning bool) error {
 	t := time.Now()
-	if err := mc.Resume(ctx); err != nil {
-		return err
+	// Resume through the API, not mc.Resume: that would record the session's
+	// "resume" phase for work done before any claim.
+	if mc.paused.Load() {
+		if err := mc.api.Resume(ctx); err != nil {
+			return err
+		}
+		mc.paused.Store(false)
 	}
 	for _, argv := range argvs {
-		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv}); err != nil {
+		// TimeoutMS makes the agent kill a stuck warm-up command itself.
+		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv, TimeoutMS: 30000}); err != nil {
 			return fmt.Errorf("prewarm exec %v: %w", argv, err)
 		}
 	}
@@ -502,6 +508,9 @@ func (mc *Machine) Pid() int {
 	}
 	return mc.cmd.Process.Pid
 }
+
+// State asks Firecracker whether the vCPUs run ("Running", "Paused").
+func (mc *Machine) State(ctx context.Context) (string, error) { return mc.api.State(ctx) }
 
 // UID is the uid the jailed Firecracker runs as.
 func (mc *Machine) UID() int { return mc.uid }

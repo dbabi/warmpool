@@ -248,23 +248,66 @@ func TestZeroTargetIsPassThrough(t *testing.T) {
 
 func TestRefillDelayAfterHit(t *testing.T) {
 	f := newFake()
-	p := New[int](f, Config{Target: 2, RefillDelay: 80 * time.Millisecond})
+	p := New[int](f, Config{Target: 3, RefillDelay: 200 * time.Millisecond})
 	defer p.Close()
-	_ = p.WaitReady(context.Background(), 2)
+	_ = p.WaitReady(context.Background(), 3)
+	start := time.Now()
 	it, hit, _ := p.Get(context.Background())
 	if !hit {
 		t.Fatal("want hit")
 	}
 	f.Destroy(it)
-	// A second hit inside the window must not trigger a refill either.
-	time.Sleep(40 * time.Millisecond)
+	// A second hit inside the window must neither refill nor extend it.
+	time.Sleep(100 * time.Millisecond)
 	it2, _, _ := p.Get(context.Background())
 	f.Destroy(it2)
-	time.Sleep(40 * time.Millisecond)
-	if s := p.Stats(); s.Created != 2 || s.Inflight != 0 {
+	time.Sleep(50 * time.Millisecond)
+	if s := p.Stats(); s.Created != 3 || s.Inflight != 0 {
 		t.Fatalf("refill started inside the hold window: %+v", s)
 	}
-	waitFor(t, "refill after hold", func() bool { return p.Stats().Ready == 2 })
+	waitFor(t, "refill after hold", func() bool { return p.Stats().Ready == 3 })
+	// Not extended: the pool refills soon after 200 ms from the FIRST hit,
+	// well before 100+200 ms plus refill time.
+	if d := time.Since(start); d > 290*time.Millisecond {
+		t.Fatalf("second hit extended the hold: full after %v", d)
+	}
+}
+
+func TestHitThatEmptiesPoolRefillsAtOnce(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 1, RefillDelay: time.Hour})
+	defer p.Close()
+	_ = p.WaitReady(context.Background(), 1)
+	it, hit, _ := p.Get(context.Background())
+	if !hit {
+		t.Fatal("want hit")
+	}
+	f.Destroy(it)
+	waitFor(t, "refill of an emptied pool", func() bool { return p.Stats().Ready == 1 })
+}
+
+func TestTryGetMissDoesNotCreate(t *testing.T) {
+	f := newFake()
+	f.block = make(chan struct{})
+	p := New[int](f, Config{Target: 1})
+	_, ok, err := p.TryGet()
+	if ok || err != nil {
+		t.Fatalf("want a plain miss, got ok=%v err=%v", ok, err)
+	}
+	if s := p.Stats(); s.Misses != 1 || s.Created != 0 {
+		t.Fatalf("%+v", s)
+	}
+	close(f.block)
+	waitFor(t, "refill after miss", func() bool { return p.Stats().Ready == 1 })
+	it, ok, _ := p.TryGet()
+	if !ok {
+		t.Fatal("want hit")
+	}
+	f.Destroy(it)
+	p.Close()
+	if _, _, err := p.TryGet(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("TryGet after Close: %v", err)
+	}
 }
 
 func TestMissClearsRefillHold(t *testing.T) {

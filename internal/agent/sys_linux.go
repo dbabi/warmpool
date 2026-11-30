@@ -22,11 +22,19 @@ func (LinuxSystem) SetClock(unixNano int64) error {
 	return unix.ClockSettime(unix.CLOCK_REALTIME, &ts)
 }
 
-// rndAddEntropy is RNDADDENTROPY, _IOW('R', 0x03, int[2]).
-const rndAddEntropy = 0x40085203
+// rndAddEntropy is RNDADDENTROPY, _IOW('R', 0x03, int[2]); rndReseedCRNG is
+// RNDRESEEDCRNG, _IO('R', 0x07).
+const (
+	rndAddEntropy = 0x40085203
+	rndReseedCRNG = 0x5207
+)
 
-// AddEntropy mixes b into the kernel RNG and credits it, so every clone of
-// a snapshot diverges from its siblings immediately.
+// AddEntropy mixes b into the kernel RNG, credits it, and reseeds the CRNG
+// from it, so every clone of a snapshot diverges from its siblings at once.
+// The reseed matters: once the CRNG is initialized, crediting entropy alone
+// does not reseed it until its next scheduled reseed (up to a minute later
+// on 6.1), and clones of one snapshot would share output until then unless
+// the kernel also reseeds on VMGenID.
 func (LinuxSystem) AddEntropy(b []byte) error {
 	if len(b) == 0 || len(b) > 4096 {
 		return fmt.Errorf("entropy length %d out of range", len(b))
@@ -44,6 +52,9 @@ func (LinuxSystem) AddEntropy(b []byte) error {
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), rndAddEntropy, uintptr(unsafe.Pointer(&info[0])))
 	if errno != 0 {
 		return errno
+	}
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), rndReseedCRNG, 0); errno != 0 {
+		return fmt.Errorf("RNDRESEEDCRNG: %w", errno)
 	}
 	return nil
 }

@@ -23,8 +23,9 @@ type Config struct {
 	MaxBackoff  time.Duration // cap on the doubling backoff (default 5s)
 	// RefillDelay holds refills for this long after a hit, so the refill
 	// (a full restore) does not compete for CPU with the claimed item while
-	// it is being activated and used for the first time. Misses refill at
-	// once: the pool is empty then.
+	// it is being activated and used for the first time. The hold starts at
+	// the first hit of a burst and is not extended by later hits. A hit
+	// that empties the pool, and any miss, refill at once.
 	RefillDelay time.Duration
 }
 
@@ -89,35 +90,54 @@ func (p *Pool[T]) kick() {
 	}
 }
 
-// Get returns a ready item if one exists (hit), or creates one on the
-// caller's context (miss). Either way it triggers a refill.
-func (p *Pool[T]) Get(ctx context.Context) (item T, hit bool, err error) {
+// TryGet returns a ready item if one exists. On a miss it only counts the
+// miss and triggers a refill; the caller makes its own item (which need not
+// be prepared the way pool items are).
+func (p *Pool[T]) TryGet() (item T, ok bool, err error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return item, false, ErrClosed
 	}
-	if n := len(p.ready); n > 0 {
-		// FIFO: oldest first, so no item sits in the pool forever.
-		item = p.ready[0]
-		var zero T
-		p.ready[0] = zero
-		p.ready = p.ready[1:]
-		p.stats.Hits++
-		if d := p.cfg.RefillDelay; d > 0 {
-			p.holdTill = time.Now().Add(d)
-			p.mu.Unlock()
-			time.AfterFunc(d, p.kick)
-			return item, true, nil
-		}
+	if len(p.ready) == 0 {
+		p.stats.Misses++
+		p.holdTill = time.Time{}
 		p.mu.Unlock()
 		p.kick()
+		return item, false, nil
+	}
+	// FIFO: oldest first, so no item sits in the pool forever.
+	item = p.ready[0]
+	var zero T
+	p.ready[0] = zero
+	p.ready = p.ready[1:]
+	p.stats.Hits++
+	// Hold refills after a hit, but never past an empty pool, and never
+	// longer than RefillDelay after the first hit of a burst: re-arming on
+	// every hit would let steady claims drain the pool.
+	now := time.Now()
+	if d := p.cfg.RefillDelay; d > 0 && len(p.ready) > 0 {
+		if !now.Before(p.holdTill) {
+			p.holdTill = now.Add(d)
+			time.AfterFunc(d, p.kick)
+		}
+		p.mu.Unlock()
 		return item, true, nil
 	}
-	p.stats.Misses++
 	p.holdTill = time.Time{}
 	p.mu.Unlock()
 	p.kick()
+	return item, true, nil
+}
+
+// Get returns a ready item if one exists (hit), or creates one on the
+// caller's context with the pool's factory (miss). Either way it triggers a
+// refill.
+func (p *Pool[T]) Get(ctx context.Context) (item T, hit bool, err error) {
+	item, hit, err = p.TryGet()
+	if hit || err != nil {
+		return item, hit, err
+	}
 	item, err = p.f.Create(ctx)
 	return item, false, err
 }

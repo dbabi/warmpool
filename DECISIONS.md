@@ -118,7 +118,17 @@ jump. `vm.Machine` tracks paused/running so a claim never resumes a running VM.
 paused, and holding it changed nothing (v2: p50 206 vs 203 ms). With prewarm a refill runs
 guest code right after the claim and competes with the claimed VM: a 500 ms hold brought
 the first exec from 63-99 ms back to 46-60 ms (`results/prewarm-refill-hold-2026-11-30`).
-A miss refills at once, because the pool is empty then.
+A miss refills at once, because the pool is empty then, and so does a hit that empties the
+pool. The hold starts at the first hit of a burst and later hits do not extend it, so steady
+claims cannot drain the pool by keeping the hold armed.
+
+**Pool misses restore without prewarm, and pool creates are bounded.** A miss (empty pool)
+restores a VM for the request itself (`pool.TryGet`, then `Launcher.Restore`). Running the
+pool's prewarm there would put 0.5 s of warm-up execs and a pause on the request path. Each
+pool create (restore + prewarm) runs under `CreateTimeout`, and each warm-up exec under a 30 s
+agent timeout. The pool's own context ends only at Close, so without these a guest that
+stops answering during prewarm would pin a refill worker forever. With the default
+concurrency of 2, two such guests would stop all refills.
 
 **Tried and reverted: settling before the snapshot and best-of-N templates.** Paused-pool
 latency is bimodal per daemon run (~75 or ~145-185 ms). Idling the guest 2 s before the
@@ -129,9 +139,13 @@ pool does remove the slow mode.
 
 **Fresh entropy and clock on every claim.** All clones of one snapshot wake with the same
 kernel RNG state and the snapshot's wall clock. Init writes 64 random bytes with RNDADDENTROPY
-(credited) and sets CLOCK_REALTIME before a session is handed out. The isolation check
-verifies that /dev/urandom output and kernel UUIDs differ across clones. The guest also gets a
-virtio-rng device, so the CRNG seeds at boot without blocking getrandom.
+(credited), then forces a CRNG reseed with RNDRESEEDCRNG, and sets CLOCK_REALTIME before a
+session is handed out. The reseed is needed: once the CRNG is initialized, credited entropy
+waits for the next scheduled reseed (up to a minute on 6.1). Firecracker v1.18 also exposes
+VMGenID, and the 6.1 guest reseeds on it after every restore ("crng reseeded due to virtual
+machine fork"; `results/rng/`). Init does not depend on that driver being present. The
+isolation check verifies that /dev/urandom output and kernel UUIDs differ across clones. The
+guest also gets a virtio-rng device, so the CRNG seeds at boot without blocking getrandom.
 
 **API on a Unix socket by default (0600, root), optional TCP on loopback only.** The daemon
 refuses a non-loopback `-listen`. The handler also rejects requests whose Host header is not a
