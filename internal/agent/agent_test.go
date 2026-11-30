@@ -126,6 +126,30 @@ func TestExecStdinClosedOnReturn(t *testing.T) {
 	}
 }
 
+func TestExecStdinGrace(t *testing.T) {
+	// The main process exits at once, and a background job holding stdin
+	// starts reading it within PipeGrace. exec must wait for the stdin write
+	// (not only for stdout/stderr EOF) so the job gets all of it, and return
+	// as soon as the write is done.
+	count := filepath.Join(t.TempDir(), "count")
+	stdin := make([]byte, 1<<20)
+	a := newAgent()
+	a.PipeGrace = 20 * time.Second
+	start := time.Now()
+	r := run(t, a, agentproto.Request{Op: agentproto.OpExec, Stdin: stdin,
+		Argv: []string{"sh", "-c", `exec 3<&0; (sleep 0.2; wc -c <&3 >"$0.tmp"; mv "$0.tmp" "$0") >/dev/null 2>&1 &`, count}})
+	if r.Error != "" || r.ExitCode != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if d := time.Since(start); d >= a.PipeGrace {
+		t.Fatalf("exec waited the whole grace (%v) after stdin was read", d)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(waitFile(t, count))))
+	if err != nil || n != len(stdin) {
+		t.Fatalf("background job read %d of %d stdin bytes (%v)", n, len(stdin), err)
+	}
+}
+
 func TestExecRelativePath(t *testing.T) {
 	// A name with a slash is a path relative to Dir, not a PATH lookup.
 	dir := t.TempDir()
@@ -278,6 +302,41 @@ func TestGetRejectsFIFO(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("get blocked on a FIFO")
+	}
+}
+
+func TestGetDoesNotOpenFIFO(t *testing.T) {
+	// A writer blocks in open(2) until a reader opens the FIFO. get must
+	// reject the FIFO without opening it, or that writer's open completes
+	// and what it writes is lost when get closes the FIFO.
+	p := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opened := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(p, os.O_WRONLY, 0)
+		if err == nil {
+			_ = f.Close()
+		}
+		opened <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // let the writer block in open(2); if it has not yet, the test passes vacuously
+	if r := newAgent().Handle(&agentproto.Request{Op: agentproto.OpGet, Path: p}); r.Error == "" {
+		t.Fatal("FIFO accepted")
+	}
+	select {
+	case <-opened:
+		t.Fatal("get opened the FIFO and released a blocked writer")
+	case <-time.After(100 * time.Millisecond):
+	}
+	rf, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0) // release the writer
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rf.Close()
+	if err := <-opened; err != nil {
+		t.Fatal(err)
 	}
 }
 

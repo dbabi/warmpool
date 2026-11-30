@@ -31,8 +31,9 @@ type System interface {
 type Agent struct {
 	Sys    System
 	Reaper *Reaper // nil: wait with os.Process.Wait (agent is not PID 1)
-	// PipeGrace is how long exec waits for stdout/stderr EOF after the
-	// child exits, in case it left background processes holding the pipes.
+	// PipeGrace is how long exec waits for stdout/stderr EOF and for the
+	// stdin write after the child exits, in case it left background
+	// processes holding the pipes.
 	PipeGrace time.Duration
 	// Env is the base environment for exec.
 	Env []string
@@ -167,17 +168,27 @@ func (a *Agent) get(req *agentproto.Request) (*agentproto.Response, error) {
 	if !filepath.IsAbs(req.Path) {
 		return nil, fmt.Errorf("path must be absolute: %q", req.Path)
 	}
-	// O_NONBLOCK so that opening a FIFO does not wait for a writer. Only
-	// regular files are read: FIFOs, devices and sockets can block forever.
-	// Pseudo-files such as /proc/kmsg are regular and can still block; only
-	// a deadline on the host's call bounds those.
+	// Only regular files are read: FIFOs, devices and sockets can block
+	// forever. Pseudo-files such as /proc/kmsg are regular and can still
+	// block; only a deadline on the host's call bounds those.
+	// Stat before open: opening a FIFO completes a blocked writer's open
+	// (and closing it then loses that writer's data), and opening a device
+	// runs its driver's open (/dev/ptmx allocates a pty).
+	fi, err := os.Stat(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", req.Path)
+	}
+	// The path can change after the stat: O_NONBLOCK so that opening a FIFO
+	// does not wait for a writer, and fstat checks the file actually opened.
 	f, err := os.OpenFile(req.Path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
+	if fi, err = f.Stat(); err != nil {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
@@ -288,9 +299,11 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 		return nil, err
 	}
 
+	stdinDone := make(chan struct{})
 	go func() {
 		_, _ = inW.Write(req.Stdin)
 		_ = inW.Close()
+		close(stdinDone)
 	}()
 	stdout := &capBuffer{max: agentproto.MaxOutput}
 	stderr := &capBuffer{max: agentproto.MaxOutput}
@@ -321,10 +334,11 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 		st = <-statusCh
 	}
 
-	// Background children may still hold the pipes; give them a moment,
-	// then return what we have.
+	// Background children may still hold the pipes; give them a moment to
+	// finish output and read stdin (as os/exec's WaitDelay does), then
+	// return what we have.
 	done := make(chan struct{})
-	go func() { readers.Wait(); close(done) }()
+	go func() { readers.Wait(); <-stdinDone; close(done) }()
 	select {
 	case <-done:
 	case <-time.After(a.PipeGrace):
