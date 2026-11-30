@@ -187,20 +187,31 @@ results/             raw data for every number above
 
 ## Running it
 
-On an M3+ Mac (macOS 15+) or any Linux host with /dev/kvm:
+On an M3+ Mac (macOS 15+) or any Linux host with /dev/kvm. Inside the VM (or Linux host),
+fetch the inputs once:
+
+```sh
+mkdir -p /opt/warmpool && cd /opt/warmpool
+curl -sSLO https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz
+tar xzf firecracker-v1.18.0-aarch64.tgz
+curl -sSL -o vmlinux https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/aarch64/vmlinux-6.1.155
+curl -sSL -o alpine.tgz https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz
+```
+
+Then, from the repo on the Mac:
 
 ```sh
 limactl create --name=warmpool lima/warmpool.yaml && limactl start warmpool   # Mac only
 scripts/vm.sh scripts/setup-host.sh     # XFS reflink fs, firecracker+jailer, kernel
 scripts/vm.sh scripts/build.sh          # binaries + base rootfs
-scripts/vm.sh bin/linux/warmpoold       # builds template "base" on first start
+scripts/vm.sh bin/linux/warmpoold -prefetch -prewarm -pool-running -refill-delay 500ms
+                                        # builds template "base" on first start
 scripts/vm.sh go test -race ./...       # unit tests; WARMPOOL_INTEGRATION=1 adds KVM tests
-scripts/bench-matrix.sh results/latency-new 100 20
-scripts/vm.sh bin/linux/warmpool isolation -n 8 -out results/isolation/run
+scripts/bench-matrix.sh results/latency-new 100 10 cold restore-uffd-ws warm-best
+scripts/isolation-run.sh results/isolation/run 8
 ```
 
-`setup-host.sh` expects the Firecracker v1.18.0 aarch64 release in
-`/opt/warmpool/release-v1.18.0-aarch64`, the CI kernel at `/opt/warmpool/vmlinux` and an
-Alpine minirootfs at `/opt/warmpool/alpine.tgz`. The download commands are in STATUS.md.
+On x86_64 use the `-x86_64` release and `firecracker-ci/v1.15/x86_64/vmlinux-6.1.*`;
+`setup-host.sh` picks the build that matches `uname -m`.
 
 License: Apache-2.0.

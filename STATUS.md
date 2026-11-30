@@ -1,49 +1,60 @@
 # Status
 
-Updated 2026-11-29 19:45 MST.
+Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub repo.
+
+## v0 done criteria (BRIEF.md)
+- **Restore-to-first-exec p50 and p99 vs cold boot, raw data in `results/`:** yes.
+  `results/latency-v0/` (shipped code, n = 100 per path, interleaved) and
+  `results/latency-final2/`. Best path: 57 ms p50 vs 2,726 ms cold. README has the table and
+  the caveats.
+- **N concurrent sessions isolated (files, processes, network):** yes. 8 sessions, 8 of 8
+  checks pass on the final binary (`results/isolation/2026-11-30-n8-final.txt`).
+- **Tests cover the pool logic:** yes (`internal/pool`: fill, FIFO, concurrency cap,
+  backoff, refill hold, TryGet, Close, no leaks under concurrent Get).
+- **README.md has the numbers:** yes.
 
 ## Works (verified)
-- Nested KVM in the Lima VM (vz, nestedVirtualization): /dev/kvm present, Firecracker v1.18.0
-  and jailer run the CI 6.1 guest kernel.
-- End to end, in `internal/vm/manager_linux_test.go` (WARMPOOL_INTEGRATION=1): cold boot,
-  exec, snapshot to a template, restore through both the uffd and File backends, exec in
-  the restored guest, writes isolated per session, teardown leaves no jail, netns or cgroup.
-- warmpoold: builds template `base` (cold boot, snapshot, records the working set), fills a
-  warm pool of paused restored VMs, and serves the API on `/run/warmpool/warmpool.sock`
-  (0600, root). It has no TCP listener unless `-listen 127.0.0.1:...` is given.
-- Unit tests (race detector): agentproto, agent (exec, reaper, files, init), fc client, uffd
-  (against the real kernel, in the VM), pool, service, api, client, stats, vm layout/slots.
+- Nested KVM in the Lima VM (vz, nestedVirtualization); Firecracker v1.18.0 with the jailer;
+  CI guest kernel 6.1.
+- warmpoold API (Unix socket 0600; optional TCP is loopback-only): create, exec, file
+  put/get, snapshot (session → new template), destroy, plus list, stats and templates.
+- Template build (cold boot → snapshot → recorded working set); restore via a userfaultfd
+  handler (zero pages, prefetch) or the File backend; prewarm; paused or running warm pool;
+  refill hold; reflink CoW rootfs; per-session jail, uid, cgroup and netns; teardown with
+  leak checks; a reaper that kills a dead daemon's microVMs.
+- The live Lima instance forwards no ports to the Mac (`limactl edit` applied the
+  `lima/warmpool.yaml` rule; checked in `~/.lima/warmpool/lima.yaml`).
+- Tests: `go test -race ./...` on macOS and in the VM (uffd runs against the real kernel,
+  600 consecutive runs clean). KVM integration tests (`WARMPOOL_INTEGRATION=1`): boot,
+  snapshot, restore (both backends), prewarm paused or running (Firecracker's own state
+  checked), RNG divergence of clones.
+- Three adversarial review rounds (108 + 45 + 47 agents): 31 + 11 + 14 confirmed
+  findings, all fixed or answered (DECISIONS.md, commit log).
 
-## In progress
-- Latency matrix (`scripts/bench-matrix.sh results/latency-2026-11-29 100 10`): cold,
-  restore {file, uffd, uffd+prefetch}, warm {file, uffd, uffd+prefetch}.
-- Isolation check (`warmpool isolation -n 8`) is written but has not run yet.
-- An adversarial code review workflow is running.
+## Known issues / degraded
+- **macOS Hypervisor.framework aborts the Lima VM under nested KVM at high host load**
+  (`VcpuStateManager::set_pstate`). It killed this VM 9 times on 2026-11-29 (Mac load
+  > 100), and 0 times in the 2,800 benchmark sessions since then. It also hits other
+  workflows' nested VMs on this Mac. It is a platform bug; the bench harness restarts the
+  VM and reruns lost chunks (`results/hvf-crash/`).
+- **Paused warm pools are bimodal per daemon run** (~75 vs ~145-185 ms). The running pool
+  avoids it. The root cause is open (`results/variance-2026-11-30/`).
+- The shared Mac's load (1-minute load 20-90 during runs) sets the p99 tails. Rows are
+  compared only within one interleaved run.
 
-## Blocked / degraded
-- **The existing `warmpool` Lima instance still forwards guest 127.0.0.1:18150-18159 to the
-  Mac's 127.0.0.1.** Lima copies `lima/warmpool.yaml` into `~/.lima/warmpool/lima.yaml` only
-  at `limactl create`, so the change that forwards nothing has not reached this instance
-  (the review workflow does not run limactl). warmpoold's TCP listener has no
-  authentication, so do not start warmpoold with `-listen` in this VM until it is updated
-  (no script does). To update it, with nothing running in the VM: `limactl stop warmpool`,
-  then `limactl edit warmpool` (replace its `portForwards` block with the one in
-  `lima/warmpool.yaml`), then `limactl start warmpool`.
-- **macOS Hypervisor.framework aborts the Lima VM under nested KVM load** (assertion in
-  `VcpuStateManager::set_pstate`). It hit this VM 5 times so far and also other workflows'
-  nested VMs. Hiding BTI/PAC from the guest did not help. Details: `results/hvf-crash/`.
-  The bench harness restarts the VM and reruns lost chunks.
-- The Mac is shared and heavily loaded (load average 30-280 on 18 cores from other
-  workflows), so nested-VM latencies are noisy. Every chunk records the load, and chunks
-  wait for load < 60 (up to 15 min).
-
-## KVM runs for the owner's x86 PC (real KVM, no nesting)
+## For the owner's x86 PC (bare-metal KVM, no nesting)
 1. `scripts/setup-host.sh` with the x86_64 Firecracker release in
    `/opt/warmpool/release-v1.18.0-x86_64` (it picks the `uname -m` build) and the x86_64 CI
    kernel at `/opt/warmpool/vmlinux` (or set FC_DIR and KERNEL).
-2. `scripts/bench-matrix.sh` (without the Lima parts) for clean latency numbers.
-3. A long stress run (`scripts/hvf-stress.sh` style) to confirm the crash is Mac-only.
+2. `scripts/bench-matrix.sh` configs (without the Lima parts) for bare-metal numbers. The
+   expectation to test: stage-2 fault costs drop from ~100 µs to microseconds, so prewarm
+   matters less.
+3. `scripts/trace-faults.sh` there, and the pause-age experiment
+   (`results/pause-age-2026-11-30/run.sh`).
+4. A long stress run, to confirm the crash is Mac-only.
 
-## Next
-- Finish the matrix and the isolation run, then put the numbers in README.md.
-- Later (per BRIEF): egress through brokers, memory dedup, a scheduler.
+## Next (BRIEF "Later")
+- Egress through brokers like agent-gateway's (today guests have no egress at all).
+- Memory deduplication (uffd already shares the template's page cache and maps zero pages;
+  next: KSM or shared read-only mappings for running pools).
+- A scheduler across hosts and templates.
