@@ -848,6 +848,7 @@ func TestAutoRaisesOnMissesUpToTheCeiling(t *testing.T) {
 func TestAutoLowersIdlePoolsToTheirFloor(t *testing.T) {
 	l := newLauncher()
 	l.templates["alt"] = true
+	l.delay = 30 * time.Millisecond // so a burst's refills cannot land between its creates
 	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Auto: &Auto{Max: 3, Idle: 150 * time.Millisecond, Forget: time.Hour, Total: 6}})
 	defer s.Close()
 	for _, tmpl := range []string{"base", "alt"} { // misses raise both to 3
