@@ -57,7 +57,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	lock, err := lockState(*state)
+	lock, err := lockHost(hostLock)
 	if err != nil {
 		log.Fatal(err)
 	}

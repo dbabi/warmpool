@@ -78,15 +78,21 @@ loopback name, which blocks DNS rebinding against the TCP listener, and cross-si
 requests (`http.CrossOriginProtection`, by Sec-Fetch-Site or Origin), which blocks a page that
 POSTs to 127.0.0.1 directly. No authentication beyond socket permissions: the API is
 local-only by design, the same model as the Docker socket. So the TCP listener is open to
-every process in the VM, and Lima forwards nothing from this VM to the Mac (TCP or UDP). One
-daemon owns a state dir and its socket: warmpoold holds an flock on `<state>/warmpoold.lock`,
-so a second one waits instead of killing the first one's microVMs in its startup cleanup.
+every process in the VM, and `lima/warmpool.yaml` forwards nothing from this VM to the Mac
+(TCP or UDP). One daemon runs per host: warmpoold holds an flock on
+`/run/warmpool/warmpoold.lock`, so a second one waits instead of killing the first one's
+microVMs in its startup cleanup or taking over its socket. The lock is host-wide, not per
+`-state`, because what two daemons would collide on is host-wide: the uids (30000 + slot),
+the `warmpool` cgroup, the `warmpool-*` netns that startup cleanup deletes, and the default
+socket.
 
 **Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
 use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
 request can send `stdin_b64` instead of `stdin`, and a response adds `stdout_b64` or
 `stderr_b64` (base64, exact bytes) for a stream that is not valid UTF-8. The Go client uses
-them.
+them. A JSON request body may be 32 MiB (`api.MaxJSON`), separate from the 16 MiB file cap:
+that is 32 MiB of text stdin or 24 MiB as `stdin_b64`, and base64 on the way to the agent
+(4/3) still fits its 48 MiB message limit.
 
 **Host-side tools shell out to `ip` and `cp`.** Netns and tap setup runs `ip -batch` (two
 execs per VM), and reflink uses `cp --reflink=always`. This avoids a netlink dependency for

@@ -1,5 +1,8 @@
 # Lima VM for warmpool: Ubuntu 24.04 arm64 with nested virtualization so
 # /dev/kvm exists inside the guest (needs M3+ and macOS 15+).
+# Lima reads this file only at `limactl create`. To apply a change to an
+# existing instance: limactl stop warmpool; limactl edit warmpool (paste the
+# change); limactl start warmpool.
 vmType: vz
 nestedVirtualization: true
 cpus: 4

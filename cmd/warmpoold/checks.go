@@ -29,16 +29,22 @@ func checkCounts(maxSess, pool, poolPar int) error {
 	return nil
 }
 
-// lockState takes an exclusive flock on dir/warmpoold.lock, waiting while
-// another warmpoold holds it. The lock lasts while the returned file is
-// open, which is the life of the process. Without it, a second daemon's
-// startup cleanup would kill the first one's microVMs, and each would
-// unlink the other's API socket.
-func lockState(dir string) (*os.File, error) {
-	if err := os.MkdirAll(dir, 0o711); err != nil {
+// hostLock is warmpoold's single-instance lock. It is host-wide, not per
+// -state, because what two daemons would collide on is host-wide: the
+// uids (30000 + slot), the warmpool cgroup, the warmpool-* netns that
+// startup cleanup deletes, and the default -socket.
+const hostLock = "/run/warmpool/warmpoold.lock"
+
+// lockHost takes an exclusive flock on path, waiting while another
+// warmpoold holds it. The lock lasts while the returned file is open,
+// which is the life of the process. Without it, a second daemon's startup
+// cleanup would kill the first one's microVMs, and each would unlink the
+// other's API socket.
+func lockHost(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "warmpoold.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}

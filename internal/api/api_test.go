@@ -209,6 +209,30 @@ func TestUploadLimit(t *testing.T) {
 	}
 }
 
+func TestExecBodyLimit(t *testing.T) {
+	f := newFakeSvc()
+	f.sessions["s1"] = &service.Session{ID: "s1"}
+	h := Handler(f, func() any { return nil })
+	// Exec stdin is bounded by MaxJSON, not by the smaller MaxFile.
+	body := func(n int) string { return `{"argv":["cat"],"stdin":"` + strings.Repeat("a", n) + `"}` }
+	if rec := do(t, h, "POST", "/v1/sessions/s1/exec", body(MaxFile+1)); rec.Code != http.StatusOK {
+		t.Fatalf("stdin over MaxFile: %d %.200s", rec.Code, rec.Body)
+	}
+	rec := do(t, h, "POST", "/v1/sessions/s1/exec", body(MaxJSON))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("body over MaxJSON: %d %.200s", rec.Code, rec.Body)
+	}
+}
+
+func TestMaxJSONFitsAgentMessage(t *testing.T) {
+	// An exec body of MaxJSON that is all stdin still fits one agent
+	// message once stdin is base64.
+	req := &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"cat"}, Stdin: make([]byte, MaxJSON)}
+	if err := agentproto.Write(io.Discard, req); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }

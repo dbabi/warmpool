@@ -22,15 +22,22 @@ func TestCheckCounts(t *testing.T) {
 	}
 }
 
-func TestLockStateWaitsForHolder(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state") // lockState creates it
-	first, err := lockState(dir)
+func TestLockHostWaitsForHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run", "warmpoold.lock") // lockHost creates run/
+	first, err := lockHost(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The dir is also the default socket's, so only its owner (root) may
+	// enter it.
+	if fi, err := os.Stat(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("lock dir mode %v, want 0700", fi.Mode().Perm())
+	}
 	second := make(chan *os.File, 1)
 	go func() {
-		f, err := lockState(dir)
+		f, err := lockHost(path)
 		if err != nil {
 			t.Error(err)
 		}

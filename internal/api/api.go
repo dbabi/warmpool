@@ -41,6 +41,11 @@ type TemplateLister func() any
 // the guest agent refuses to read a larger file.
 const MaxFile = 16 << 20
 
+// MaxJSON caps a JSON request body, so exec stdin can be up to 32 MiB as
+// text (24 MiB as stdin_b64). Base64 on the way to the agent makes it 4/3
+// larger, which still fits in agentproto.MaxMessage.
+const MaxJSON = 32 << 20
+
 // Handler returns the API mux.
 func Handler(s Service, templates TemplateLister) http.Handler {
 	mux := http.NewServeMux()
@@ -204,9 +209,14 @@ func localOnly(h http.Handler) http.Handler {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxFile))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxJSON))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil && !(allowEmpty && errors.Is(err, io.EOF)) {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, fmt.Sprintf("request body larger than %d bytes", tooBig.Limit), http.StatusRequestEntityTooLarge)
+			return false
+		}
 		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
