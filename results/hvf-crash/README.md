@@ -32,6 +32,14 @@ VMs too, so it is not specific to warmpool's guests.
 rejects; BTYPE (BTI) or PAC state were the first suspects. Hiding both from the guest did not
 help (`stress-nobti.log`).
 
+**Later occurrences.** In the first latency matrix (2026-11-29 19:07-21:00 MST) the VM died
+7 more times (`../latency-2026-11-29/crashes.log`), at intervals as short as 2 minutes when
+the Mac's load average was above 100. That included chunks that only cold-boot guests
+(pool 0, template already built), so the abort is not specific to snapshot restore. In
+the later matrices (v2, v3, final, final2; Mac load 20-50) the VM did not crash at all
+in about 2,100 sessions.
+
 **Effect on this project.** The benchmarks run in short chunks. `scripts/bench-matrix.sh`
-detects a dead VM, restarts it and reruns the lost chunk, and counts crashes in the results.
+detects a dead VM (it watches Lima's log for "no longer live" and kills the stuck ssh
+within 5 s), restarts it and reruns the lost chunk, and counts crashes in the results.
 The owner's x86 PC (real KVM) is the place for long runs.

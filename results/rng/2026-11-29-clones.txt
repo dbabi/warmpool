@@ -11,8 +11,10 @@ PASS
 ok  	github.com/dbabi/warmpool/internal/vm	22.870s
 
 # Reading: two clones of one snapshot already produced different /dev/urandom bytes before
-# warmpoold's Init (64 credited bytes via RNDADDENTROPY). The likely cause is the 6.1 kernel's
-# time-based CRNG reseed after restore, which mixes in fresh interrupt timing. That depends
-# on timing (the reseed interval and whatever interrupts arrive) and is not guaranteed, so
-# Init stays the deterministic guarantee. boot_id also differs because it is generated on
-# first read, which happens after restore here.
+# warmpoold's Init (64 credited bytes via RNDADDENTROPY).
+# Cause (found 2026-11-30): Firecracker v1.18 exposes a VMGenID device, and the guest's 6.1
+# kernel logs "random: crng reseeded due to virtual machine fork" right after each restore
+# (guest dmesg; /proc/interrupts shows a "vmgenid" IRQ). So the kernel reseeds itself on
+# restore. Init is kept anyway: it costs one agent call, it does not depend on the guest
+# kernel having the vmgenid driver, and it also fixes the stale wall clock.
+# boot_id also differs because it is generated on first read, which happens after restore.
