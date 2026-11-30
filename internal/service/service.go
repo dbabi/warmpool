@@ -104,9 +104,12 @@ type Session struct {
 	Machine  MachineInfo   `json:"machine"`
 
 	m  Machine
-	mu sync.RWMutex // ops hold R; Destroy holds W
-	// gone is set under mu.Lock by Destroy.
-	gone bool
+	mu sync.RWMutex // ops hold R (Snapshot holds W); Destroy holds W
+	// ctx ends when Destroy (or Close) starts. Ops derive theirs from it, so
+	// teardown cuts them short instead of waiting on a guest that does not
+	// answer.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // Service is safe for concurrent use.
@@ -115,10 +118,17 @@ type Service struct {
 	l    Launcher
 	pool *pool.Pool[Machine]
 
-	mu       sync.Mutex
-	sessions map[string]*Session
-	pending  int
-	closed   bool
+	mu         sync.Mutex
+	sessions   map[string]*Session
+	pending    int // Creates in progress
+	destroying int // Destroys in progress: their VMs still hold slots
+	closed     bool
+	// wg tracks pending Creates and Destroys, whose VMs are not in
+	// sessions, so Close can wait for them.
+	wg sync.WaitGroup
+	// ctx is cancelled by Close. Pending Creates and every session end with it.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type poolFactory struct {
@@ -148,6 +158,7 @@ func New(l Launcher, cfg Config) *Service {
 		cfg.MaxSessions = 16
 	}
 	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if cfg.PoolSize > 0 && cfg.DefaultTemplate != "" {
 		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate},
 			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
@@ -187,12 +198,14 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 		s.mu.Unlock()
 		return nil, ErrShuttingDown
 	}
-	if len(s.sessions)+s.pending >= s.cfg.MaxSessions {
+	if len(s.sessions)+s.pending+s.destroying >= s.cfg.MaxSessions {
 		s.mu.Unlock()
 		return nil, ErrTooMany
 	}
 	s.pending++
+	s.wg.Add(1)
 	s.mu.Unlock()
+	defer s.wg.Done()
 	defer func() {
 		s.mu.Lock()
 		s.pending--
@@ -201,6 +214,8 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.CreateTimeout)
 	defer cancel()
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
 	start := time.Now()
 	m, src, err := s.obtain(ctx, template, mode)
 	if err != nil {
@@ -217,6 +232,7 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 		return nil, fmt.Errorf("init: %w", err)
 	}
 	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m}
+	sess.ctx, sess.cancel = context.WithCancel(s.ctx)
 	if src != SourceCold {
 		sess.Template = template
 	}
@@ -259,25 +275,49 @@ func (s *Service) get(id string) (*Session, error) {
 	return sess, nil
 }
 
-// with runs f under the session's read lock, failing if it was destroyed.
-func (s *Service) with(id string, f func(*Session) error) error {
+// with runs f under the session's read lock (write lock if excl). It fails
+// with ErrNotFound if the session was destroyed, or if f failed because
+// Destroy cut it short.
+func (s *Service) with(id string, excl bool, f func(*Session) error) error {
 	sess, err := s.get(id)
 	if err != nil {
 		return err
 	}
-	sess.mu.RLock()
-	defer sess.mu.RUnlock()
-	if sess.gone {
+	lk := sess.mu.RLocker()
+	if excl {
+		lk = &sess.mu
+	}
+	lk.Lock()
+	defer lk.Unlock()
+	if sess.ctx.Err() != nil {
 		return ErrNotFound
 	}
-	return f(sess)
+	if err := f(sess); err != nil {
+		if sess.ctx.Err() != nil {
+			return fmt.Errorf("%w: destroyed during the request", ErrNotFound)
+		}
+		return err
+	}
+	return nil
 }
+
+// opContext bounds one op: it ends after d, when ctx ends, or when Destroy
+// starts.
+func (sess *Session) opContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	stop := context.AfterFunc(sess.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+// opTimeout bounds a file put or get (the guest could hold one open
+// forever, reading a FIFO say) and a snapshot.
+const opTimeout = time.Minute
 
 // Get returns a copy of a session with its machine info (phases, uffd
 // counters) read now rather than at creation.
 func (s *Service) Get(id string) (*Session, error) {
 	var out *Session
-	err := s.with(id, func(sess *Session) error {
+	err := s.with(id, false, func(sess *Session) error {
 		out = &Session{ID: sess.ID, Template: sess.Template, Source: sess.Source, Created: sess.Created,
 			CreateNS: sess.CreateNS, Machine: sess.m.Info()}
 		return nil
@@ -328,9 +368,9 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 		timeout = MaxExecTimeout
 	}
 	var out *ExecResult
-	err := s.with(id, func(sess *Session) error {
+	err := s.with(id, false, func(sess *Session) error {
 		// The guest enforces the timeout; the host deadline is a backstop.
-		cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+		cctx, cancel := sess.opContext(ctx, timeout+5*time.Second)
 		defer cancel()
 		start := time.Now()
 		resp, err := sess.m.Call(cctx, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv, Env: r.Env,
@@ -347,7 +387,9 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 
 // PutFile writes a file in a session.
 func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
-	return s.with(id, func(sess *Session) error {
+	return s.with(id, false, func(sess *Session) error {
+		ctx, cancel := sess.opContext(ctx, opTimeout)
+		defer cancel()
 		_, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
 		return err
 	})
@@ -356,7 +398,9 @@ func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mod
 // GetFile reads a file from a session.
 func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) {
 	var data []byte
-	err := s.with(id, func(sess *Session) error {
+	err := s.with(id, false, func(sess *Session) error {
+		ctx, cancel := sess.opContext(ctx, opTimeout)
+		defer cancel()
 		resp, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpGet, Path: path})
 		if err != nil {
 			return err
@@ -368,32 +412,48 @@ func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) 
 }
 
 // Snapshot saves a session as a new template that later sessions can be
-// created from. The session keeps running.
+// created from. The session keeps running. It runs alone on the session:
+// Firecracker resets vsock while it saves state, which breaks in-flight
+// calls, and every snapshot of a VM writes the same jail files.
 func (s *Service) Snapshot(ctx context.Context, id, template string) error {
 	if template == "" || s.l.HasTemplate(template) {
 		return fmt.Errorf("%w: template name %q empty or taken", ErrBadRequest, template)
 	}
-	return s.with(id, func(sess *Session) error { return sess.m.Snapshot(ctx, template) })
+	return s.with(id, true, func(sess *Session) error {
+		ctx, cancel := sess.opContext(ctx, opTimeout)
+		defer cancel()
+		return sess.m.Snapshot(ctx, template)
+	})
 }
 
-// Destroy tears a session down. It waits for in-flight requests.
+// Destroy tears a session down. It cancels in-flight requests and waits for
+// them to return.
 func (s *Service) Destroy(id string) error {
 	s.mu.Lock()
 	sess, ok := s.sessions[id]
 	if ok {
 		delete(s.sessions, id)
+		s.destroying++
+		s.wg.Add(1)
 	}
 	s.mu.Unlock()
 	if !ok {
 		return ErrNotFound
 	}
+	defer s.wg.Done()
+	defer func() {
+		s.mu.Lock()
+		s.destroying--
+		s.mu.Unlock()
+	}()
+	sess.cancel()
 	sess.mu.Lock()
-	sess.gone = true
-	sess.mu.Unlock()
+	defer sess.mu.Unlock()
 	return sess.m.Destroy()
 }
 
-// Close destroys every session and the pool.
+// Close destroys every session and the pool. It cancels pending Creates and
+// waits for them and for Destroys in progress, so no VM outlives it.
 func (s *Service) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -402,12 +462,15 @@ func (s *Service) Close() {
 		ids = append(ids, id)
 	}
 	s.mu.Unlock()
+	s.cancel()
 	var wg sync.WaitGroup
 	for _, id := range ids {
 		wg.Add(1)
 		go func() { defer wg.Done(); _ = s.Destroy(id) }()
 	}
 	wg.Wait()
+	// No Add can follow: closed stops Creates, and the map is now empty.
+	s.wg.Wait()
 	if s.pool != nil {
 		s.pool.Close()
 	}

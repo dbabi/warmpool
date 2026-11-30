@@ -19,6 +19,9 @@ type fakeFactory struct {
 	failFirst atomic.Int32 // fail this many Creates
 	failTimes []time.Time
 	block     chan struct{} // if set, Create waits on it or ctx
+	// finishOnCancel makes Create wait for ctx to end and then succeed
+	// anyway, like a restore that completes just as Close cancels it.
+	finishOnCancel bool
 }
 
 func newFake() *fakeFactory { return &fakeFactory{live: map[int]bool{}} }
@@ -38,6 +41,9 @@ func (f *fakeFactory) Create(ctx context.Context) (int, error) {
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}
+	}
+	if f.finishOnCancel {
+		<-ctx.Done()
 	}
 	time.Sleep(f.delay)
 	if f.failFirst.Add(-1) >= 0 {
@@ -173,12 +179,18 @@ func TestCloseDestroysReadyAndInflight(t *testing.T) {
 	f := newFake()
 	p := New[int](f, Config{Target: 3})
 	_ = p.WaitReady(context.Background(), 3)
+	// Keep the refill that Get starts in flight until Close. Set it before
+	// Get, so the refill's read is ordered after this write (no race).
+	f.finishOnCancel = true
 	held, _, _ := p.Get(context.Background())
-	f.delay = 20 * time.Millisecond // refill in flight during Close
+	waitFor(t, "refill in flight", func() bool { return p.Stats().Inflight == 1 })
 	p.Close()
 	p.Close()
 	if n := f.liveCount(); n != 1 {
 		t.Fatalf("live after close %d, want only the held item", n)
+	}
+	if s := p.Stats(); s.Created != 4 {
+		t.Fatalf("%+v: want the in-flight refill created, then destroyed", s)
 	}
 	f.Destroy(held)
 	if _, _, err := p.Get(context.Background()); !errors.Is(err, ErrClosed) {
