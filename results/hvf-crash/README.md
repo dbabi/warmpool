@@ -37,7 +37,7 @@ help (`stress-nobti.log`).
 the Mac's load average was above 100. That included chunks that only cold-boot guests
 (pool 0, template already built), so the abort is not specific to snapshot restore. In
 the later matrices (v2, v3, final, final2; Mac load 20-50) the VM did not crash at all
-in about 2,100 sessions.
+in 2,200 benchmark sessions.
 
 **Effect on this project.** The benchmarks run in short chunks. `scripts/bench-matrix.sh`
 detects a dead VM (it watches Lima's log for "no longer live" and kills the stuck ssh
