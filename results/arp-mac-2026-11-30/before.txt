@@ -1,0 +1,7 @@
+=== RUN   TestCloneReachesHostAfterSnapshot
+    arp_linux_test.go:56: clone's first ping: exit 1 in 2.098s; neighbor after it: 172.16.0.1 dev eth0 lladdr 42:23:3b:7f:b2:cb ref 1 used 0/0/0 probes 4 REACHABLE; ping: PING 172.16.0.1 (172.16.0.1): 56 data bytes --- 172.16.0.1 ping statistics --- 1 packets transmitted, 0 packets received, 100% packet loss
+    arp_linux_test.go:61: a clone's first ping to 172.16.0.1: exit 1 after 2.098223484s, neighbor "172.16.0.1 dev eth0 lladdr 42:23:3b:7f:b2:cb ref 1 used 0/0/0 probes 4 REACHABLE\n"; want an answer from 06:00:ac:10:00:01
+--- FAIL: TestCloneReachesHostAfterSnapshot (5.11s)
+FAIL
+FAIL	github.com/dbabi/warmpool/internal/vm	5.112s
+FAIL
