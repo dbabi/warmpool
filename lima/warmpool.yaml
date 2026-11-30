@@ -12,12 +12,16 @@ mounts:
   - location: "/Volumes/workplace/warmpool"
     writable: true
 portForwards:
-  # Only forward warmpool's own port range; ignore everything else.
-  - guestIP: 127.0.0.1
-    guestPortRange: [18150, 18159]
-    hostIP: 127.0.0.1
-  - guestIPMustBeZero: false
+  # Forward nothing to the Mac, TCP or UDP. warmpoold's optional TCP listener
+  # has no authentication (DECISIONS.md), so it stays inside this VM.
+  # guestIP 0.0.0.0 with guestIPMustBeZero false matches every guest address.
+  # Without guestIP the rule matches only loopback, and Lima's built-in
+  # fallback rule forwards sockets bound to 0.0.0.0 or :: (Lima 2.3.0,
+  # pkg/portfwd/forward.go).
+  - guestIP: 0.0.0.0
+    guestIPMustBeZero: false
     guestPortRange: [1, 65535]
+    proto: any
     ignore: true
 containerd:
   system: false

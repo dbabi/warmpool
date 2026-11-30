@@ -18,6 +18,9 @@ out=${1:?out dir}
 n=${2:-100}
 chunk=${3:-10}
 shift $(( $# < 3 ? $# : 3 ))
+# The source this run measures, taken before anything is written to $out.
+# results/ is committed data, so changes there do not make it -dirty.
+rev="$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . ':(exclude)results' || echo -dirty)"
 mkdir -p "$out"
 out=$(cd -P "$out" && pwd -P)
 case "$out" in "$PWD"/*) ;; *) echo "out dir must be inside the repo (shared with the VM)" >&2; exit 2 ;; esac
@@ -146,7 +149,7 @@ run_chunk() { # dir k mode iters flags...
 	shift 4
 	{
 		chunk_id "$@"
-		echo "source: $(git describe --always --dirty)"
+		echo "source: $rev"
 		echo "mac_load_before: $(sysctl -n vm.loadavg)"
 	} > "$dir/chunk-$k.env"
 	start_daemon "$@" &&
@@ -200,7 +203,7 @@ ensure_vm start
 	echo "mac: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cpus, macOS $(sw_vers -productVersion)"
 	# shellcheck disable=SC2016 # expands in the VM
 	vm bash -c 'echo "vm: $(uname -r), $(nproc) vcpus, $(free -m | awk "/Mem/{print \$2}") MiB"; /srv/warmpool/bin/firecracker --version | head -1'
-	echo "commit: $(git describe --always --dirty)"
+	echo "commit: $rev"
 } >> "$out/ENV.txt"
 vm scripts/setup-host.sh > /dev/null
 touch "$out/crashes.log"
