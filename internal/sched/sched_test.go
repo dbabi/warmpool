@@ -33,11 +33,11 @@ func newFakeHost(t *testing.T, templates ...string) *fakeHost {
 func (f *fakeHost) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
 	if f.down {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 		return
 	}
-	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.URL.Path == "/v1/stats":
@@ -46,12 +46,12 @@ func (f *fakeHost) serve(w http.ResponseWriter, r *http.Request) {
 			pools[t] = map[string]int{"ready": n}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"pools": pools, "vms": map[string]int{"free": f.free}})
-	case r.URL.Path == "/v1/templates":
-		m := map[string]any{}
+	case r.URL.Path == "/v1/templates": // warmpoold's shape: []vm.Template
+		var ts []map[string]any
 		for _, t := range f.templates {
-			m[t] = map[string]string{"name": t}
+			ts = append(ts, map[string]any{"name": t, "vcpus": 1, "mem_mib": 256, "source": "boot"})
 		}
-		json.NewEncoder(w).Encode(m)
+		json.NewEncoder(w).Encode(ts)
 	case r.Method == "POST" && r.URL.Path == "/v1/sessions":
 		w.WriteHeader(http.StatusCreated)
 		io.WriteString(w, `{"id":"s1","template":"alt","source":"warm"}`+"\n")
@@ -226,5 +226,25 @@ func TestNewRefusesBadHostNames(t *testing.T) {
 		if _, err := New(http.DefaultClient, "base", hs); err == nil {
 			t.Errorf("%v accepted", hs)
 		}
+	}
+}
+
+func TestEachSkipsDownHostsAndRunsAtOnce(t *testing.T) {
+	a, b := newFakeHost(t, "base"), newFakeHost(t, "base")
+	s := newSched(t, map[string]*fakeHost{"a": a, "b": b})
+	b.mu.Lock()
+	b.down = true
+	b.mu.Unlock()
+	for range 3 {
+		s.PollOnce(context.Background())
+	}
+	got := s.each(context.Background(), "/v1/stats")
+	if _, ok := got["a"]; !ok || len(got) != 1 {
+		t.Fatalf("each: %v, want a's reply only", got)
+	}
+	before := len(b.got())
+	s.each(context.Background(), "/v1/stats")
+	if len(b.got()) != before {
+		t.Fatal("a host marked down was still asked")
 	}
 }

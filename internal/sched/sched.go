@@ -98,7 +98,9 @@ func (s *Scheduler) PollOnce(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			var st hostStats
-			var tmpls map[string]json.RawMessage
+			var tmpls []struct { // warmpoold sends []vm.Template
+				Name string `json:"name"`
+			}
 			err := s.getJSON(ctx, h, "/v1/stats", &st)
 			if err == nil {
 				err = s.getJSON(ctx, h, "/v1/templates", &tmpls)
@@ -121,8 +123,8 @@ func (s *Scheduler) PollOnce(ctx context.Context) {
 				h.ready[name] = p.Ready
 			}
 			h.templates = map[string]bool{}
-			for name := range tmpls {
-				h.templates[name] = true
+			for _, t := range tmpls {
+				h.templates[t.Name] = true
 			}
 		}()
 	}
@@ -331,11 +333,12 @@ func rename(m map[string]json.RawMessage, host string) bool {
 }
 
 func (s *Scheduler) list(w http.ResponseWriter, r *http.Request) {
+	replies := s.each(r.Context(), "/v1/sessions")
 	all := []json.RawMessage{}
 	for _, h := range s.hosts {
 		var sessions []map[string]json.RawMessage
-		if err := s.getJSON(r.Context(), h, "/v1/sessions", &sessions); err != nil {
-			continue // a host that does not answer lists nothing
+		if json.Unmarshal(replies[h.Name], &sessions) != nil {
+			continue // a host that is down or did not answer lists nothing
 		}
 		for _, m := range sessions {
 			rename(m, h.Name)
@@ -348,14 +351,35 @@ func (s *Scheduler) list(w http.ResponseWriter, r *http.Request) {
 
 // fanOut answers with each answering host's reply, by host name.
 func (s *Scheduler) fanOut(w http.ResponseWriter, r *http.Request, path string) {
+	writeJSON(w, http.StatusOK, s.each(r.Context(), path))
+}
+
+// each GETs path from every up host at once, so a slow host costs one
+// timeout, not one per host. Hosts the poller marked down are skipped.
+func (s *Scheduler) each(ctx context.Context, path string) map[string]json.RawMessage {
 	out := map[string]json.RawMessage{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for _, h := range s.hosts {
-		var v json.RawMessage
-		if err := s.getJSON(r.Context(), h, path, &v); err == nil {
-			out[h.Name] = v
+		s.mu.Lock()
+		up := h.up
+		s.mu.Unlock()
+		if !up {
+			continue
 		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var v json.RawMessage
+			if err := s.getJSON(ctx, h, path, &v); err == nil {
+				mu.Lock()
+				out[h.Name] = v
+				mu.Unlock()
+			}
+		}()
 	}
-	writeJSON(w, http.StatusOK, out)
+	wg.Wait()
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
