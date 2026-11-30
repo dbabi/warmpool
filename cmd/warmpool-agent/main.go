@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"time"
 
 	"github.com/dbabi/warmpool/internal/agent"
@@ -18,6 +19,14 @@ import (
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("warmpool-agent: ")
+	// The kernel never OOM-kills PID 1; it panics instead. GOGC alone lets
+	// the heap reach twice what was live at the last GC, so garbage from
+	// one burst of large calls could stack on the next. Half the guest's
+	// RAM is the agent's budget (DECISIONS.md, "Guest memory").
+	var si unix.Sysinfo_t
+	if err := unix.Sysinfo(&si); err == nil {
+		debug.SetMemoryLimit(int64(si.Totalram) * int64(si.Unit) / 2)
+	}
 	env := []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=/root",
@@ -39,6 +48,10 @@ func main() {
 }
 
 func setupPID1() {
+	// tmpfs pages stay until their files are deleted (there is no swap, and
+	// the OOM killer cannot free them), and without size= each tmpfs may
+	// fill half of RAM. Together these get a quarter; the agent's budget is
+	// half (DECISIONS.md, "Guest memory").
 	mounts := []struct {
 		src, dst, fstype string
 		flags            uintptr
@@ -48,9 +61,9 @@ func setupPID1() {
 		{"sysfs", "/sys", "sysfs", unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC, ""},
 		{"devtmpfs", "/dev", "devtmpfs", unix.MS_NOSUID, "mode=0755"},
 		{"devpts", "/dev/pts", "devpts", unix.MS_NOSUID | unix.MS_NOEXEC, "gid=5,mode=620,ptmxmode=666"},
-		{"tmpfs", "/dev/shm", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777"},
-		{"tmpfs", "/tmp", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777"},
-		{"tmpfs", "/run", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=0755"},
+		{"tmpfs", "/dev/shm", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777,size=4%"},
+		{"tmpfs", "/tmp", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777,size=20%"},
+		{"tmpfs", "/run", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=0755,size=1%"},
 	}
 	for _, m := range mounts {
 		_ = os.MkdirAll(m.dst, 0o755)

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -41,7 +42,7 @@ func newAgent() *Agent {
 
 func run(t *testing.T, a *Agent, req agentproto.Request) *agentproto.Response {
 	t.Helper()
-	return a.Handle(&req)
+	return a.Handle(context.Background(), &req)
 }
 
 func TestExecBasics(t *testing.T) {
@@ -97,6 +98,32 @@ func waitFile(t *testing.T, path string) []byte {
 	}
 	t.Fatalf("%s never appeared", path)
 	return nil
+}
+
+// When the host closes the conn before the reply (its call was cancelled or
+// timed out), the agent kills the exec instead of running it to the end.
+func TestServeConnStopsExecWhenHostLeaves(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	c, s := net.Pipe()
+	served := make(chan struct{})
+	go func() { newAgent().ServeConn(s); close(served) }()
+	req := agentproto.Request{Op: agentproto.OpExec, Argv: []string{"sh", "-c", `touch "$0"; exec sleep 60`, marker}}
+	if err := agentproto.Write(c, &req); err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, marker)
+	c.Close()
+	select {
+	case <-served:
+	case <-time.After(20 * time.Second): // sleep 60 tells "killed" from "ran out"
+		t.Fatal("exec kept running after the host closed the conn")
+	}
+	// A cancel kills the exec too, and is not a timeout.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := newAgent().Handle(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"sleep", "60"}}); r.ExitCode != 137 || r.TimedOut {
+		t.Fatalf("cancelled exec: %+v", r)
+	}
 }
 
 func TestExecBackgroundChildKeepsWriting(t *testing.T) {
@@ -296,7 +323,9 @@ func TestGetRejectsFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan *agentproto.Response, 1)
-	go func() { done <- newAgent().Handle(&agentproto.Request{Op: agentproto.OpGet, Path: p}) }()
+	go func() {
+		done <- newAgent().Handle(context.Background(), &agentproto.Request{Op: agentproto.OpGet, Path: p})
+	}()
 	select {
 	case r := <-done:
 		if r.Error == "" {
@@ -324,7 +353,7 @@ func TestGetDoesNotOpenFIFO(t *testing.T) {
 		opened <- err
 	}()
 	time.Sleep(100 * time.Millisecond) // let the writer block in open(2); if it has not yet, the test passes vacuously
-	if r := newAgent().Handle(&agentproto.Request{Op: agentproto.OpGet, Path: p}); r.Error == "" {
+	if r := newAgent().Handle(context.Background(), &agentproto.Request{Op: agentproto.OpGet, Path: p}); r.Error == "" {
 		t.Fatal("FIFO accepted")
 	}
 	select {

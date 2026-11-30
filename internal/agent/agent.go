@@ -77,14 +77,28 @@ func (a *Agent) ServeConn(c io.ReadWriteCloser) {
 		}
 		return
 	}
-	resp := a.Handle(&req)
+	// The host sends nothing after its request, so this read returns only
+	// when c closes. Before the reply, that means the host's call was
+	// cancelled or timed out. Then the request is cancelled too, so the
+	// guest does not keep running (and holding memory for) work that nobody
+	// waits for.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, _ = c.Read(make([]byte, 1))
+		cancel()
+	}()
+	resp := a.Handle(ctx, &req)
+	if ctx.Err() != nil {
+		return // nobody reads the reply
+	}
 	if err := agentproto.Write(c, resp); err != nil {
 		log.Printf("agent: write response: %v", err)
 	}
 }
 
-// Handle runs one request.
-func (a *Agent) Handle(req *agentproto.Request) *agentproto.Response {
+// Handle runs one request. Cancelling ctx kills an exec.
+func (a *Agent) Handle(ctx context.Context, req *agentproto.Request) *agentproto.Response {
 	var resp *agentproto.Response
 	var err error
 	switch req.Op {
@@ -93,7 +107,7 @@ func (a *Agent) Handle(req *agentproto.Request) *agentproto.Response {
 	case agentproto.OpInit:
 		resp, err = a.init(req)
 	case agentproto.OpExec:
-		resp, err = a.exec(req)
+		resp, err = a.exec(ctx, req)
 	case agentproto.OpPut:
 		resp, err = a.put(req)
 	case agentproto.OpGet:
@@ -240,7 +254,7 @@ func (c *capBuffer) take() ([]byte, bool) {
 	return b, truncated
 }
 
-func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
+func (a *Agent) exec(ctx context.Context, req *agentproto.Request) (*agentproto.Response, error) {
 	if len(req.Argv) == 0 {
 		return nil, errors.New("empty argv")
 	}
@@ -315,7 +329,6 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	go func() { defer readers.Done(); _, _ = io.Copy(stdout, outR); _ = outR.Close() }()
 	go func() { defer readers.Done(); _, _ = io.Copy(stderr, errR); _ = errR.Close() }()
 
-	ctx := context.Background()
 	if req.TimeoutMS > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond)
@@ -328,8 +341,8 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	timedOut := false
 	select {
 	case st = <-statusCh:
-	case <-ctx.Done():
-		timedOut = true
+	case <-ctx.Done(): // the timeout, or the host went away
+		timedOut = ctx.Err() == context.DeadlineExceeded
 		_ = syscall.Kill(-proc.Pid, syscall.SIGKILL)
 		st = <-statusCh
 	}

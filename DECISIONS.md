@@ -110,11 +110,21 @@ the `warmpool` cgroup and the default socket.
 
 **Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
 use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
-request can send `stdin_b64` instead of `stdin`, and a response adds `stdout_b64` or
-`stderr_b64` (base64, exact bytes) for a stream that is not valid UTF-8. The Go client uses
-them. A JSON request body may be 32 MiB (`api.MaxJSON`), separate from the 16 MiB file cap:
-that is 32 MiB of text stdin or 24 MiB as `stdin_b64`, and base64 on the way to the agent
-(4/3) still fits its 48 MiB message limit.
+request can send `stdin_b64` instead of `stdin`, and a request body that is not UTF-8 gets a
+400 instead of silent corruption. A response sends a stream as `stdout_b64` or `stderr_b64`
+(base64, exact bytes), with `""` as its text, when the stream is not UTF-8, or when it is over
+64 KiB and its JSON text would be over twice its base64: JSON spends 6 bytes on a control byte
+(`\u0000`), so 8 MiB of NULs would be a 48 MiB string. Other UTF-8 stays text even when
+escaping grows it (ANSI colour, compact JSON, newlines, tabs), so a client that reads only
+`stdout` (`jq -r .stdout`) still gets that output. A stream sent as text then costs at most
+6 x 64 KiB = 384 KiB of JSON up to 64 KiB, and 2.7 times its size above that (21 MiB for 8
+MiB of output). No stream is sent twice; the Go client reads either form.
+Neither the API nor the agent protocol escapes `<`, `>` and `&` (nothing here reaches a
+browser). A JSON request body may be 16 MiB (`api.MaxJSON`, set by "Guest memory" below):
+16 MiB of text stdin or 12 MiB as `stdin_b64`. On the way to the agent, stdin grows 4/3
+(base64) and other strings at most 2x (U+2028 and U+2029 are always escaped, in 6 bytes), so
+any accepted body fits the agent's 48 MiB message limit; `TestMaxJSONFitsAgentMessage` checks
+the worst cases.
 
 **Host-side tools shell out to `ip` and `cp`.** Netns and tap setup runs `ip -batch` (two
 execs per VM), and reflink uses `cp --reflink=always`. This avoids a netlink dependency for
@@ -190,3 +200,76 @@ probe and gets the start that waits for 25% free memory. `scripts/vm.sh` passes
 Lima still gives ssh a terminal when stdout is one, so `scripts/vm.sh bash` stays
 interactive. bench-matrix.sh is unchanged: it runs limactl in the background, where stdin
 is /dev/null, and Lima asks only when stdin is a terminal.
+
+**Guest memory: at most two agent calls per session.** The agent is the guest's PID 1, and
+the kernel never OOM-kills PID 1. If the agent alone fills memory, the kernel panics, the VM
+resets (`panic=1`), and every later call on the session fails. So the limits come from what one
+call costs the agent:
+- A request costs its whole JSON line plus the decoded payload, and `bufio.ReadBytes` peaks at
+  twice the line. The largest line an accepted call makes is about 23 MiB: 16 MiB of file data
+  or stdin is 21.3 MiB as base64, plus at most 2 MiB of argv, env or path that escaping can
+  double. So a 16 MiB put costs about 2 x 21.3 = 43 MiB live.
+- Replies stream their byte fields as base64 (`agentproto.writeResponse`). So a 16 MiB get
+  costs its data plus `io.ReadAll`'s copy, 2 x 16 = 32 MiB. An exec costs its stdin and its
+  output buffers, at most 2 x 8 MiB (bytes.Buffer can hold up to twice that).
+- Measured, peak RSS above an idle agent (the agent code in a child process on macOS, same Go
+  version; `WARMPOOL_MEMPROBE=1 go test -run '^TestMemProbe$' -v ./internal/agent`): a 16 MiB
+  put +44 to 60 MiB, an exec with 16 MiB of stdin +44 to 60, a 16 MiB get +36, 8+8 MiB of exec
+  output +30. Before replies streamed, json.Marshal's copies made that get +101 and that output
+  +105, and an exec with 32 MiB of stdin cost +120.
+
+So a call costs up to about 60 MiB, and each session runs at most two agent calls at once
+(`service.CallSlots`; the agent stops an exec whose host call ended, see below): 2 x 60 = 120
+MiB, measured +101 to 119 for two 16 MiB calls at once. That is about half of the default 256
+MiB guest. tmpfs gets a quarter (below). The last quarter is for the kernel, page cache and the
+user's processes, which the OOM killer can kill. Further calls wait for a slot until their
+request's context ends or the session is destroyed; an exec's `duration_ns` does not count that
+wait. To keep every call within that cost, JSON bodies are capped at 16 MiB (was 32), and an
+exec's argv, env and dir at 2 MiB together (`service.MaxArgs`). 2 MiB is also all that the
+guest's execve takes: a quarter of the 8 MiB stack limit. The price: a third call on a session
+waits, and two long foreground execs hold both slots, so long jobs belong in the background
+(`cmd &`). Weighing calls by bytes instead would gain little, because any exec may return 16
+MiB. The numbers assume `-mem 256`; smaller guests need smaller caps.
+
+**The agent caps its heap at half the guest's RAM** (`debug.SetMemoryLimit`, sized from
+sysinfo). GOGC alone lets the heap reach twice what was live at the last GC, so garbage from
+one burst stacks on the next. Four back-to-back rounds of two 16 MiB calls reached +163 to 184
+MiB without a limit, and +120 to 125 MiB with a 118 MiB limit (close to half of a 256 MiB
+guest). The limit is soft: if more than that is really live, the cost is GC time, not a crash.
+The wire format is unchanged, so existing templates keep working. Their agent runs inside the
+snapshot, though, so it gets these savings only from a rebuilt image and new templates. The
+same holds for the next two entries.
+
+**The agent stops an exec when the host hangs up.** The host frees a slot when its call ends,
+and a client's cancel or timeout ends it early. The agent used to run that exec to its own
+timeout (10 min by default), holding its stdin and output, while the next call took the slot,
+so a client that kept retrying a long exec stacked them in the guest. Now the agent reads the
+connection once more after the request. The host sends nothing else, so that read returns when
+the host closes the connection. Then the agent kills the exec's process group, as on a timeout,
+and sends no reply. So what the guest runs matches the host's slots, within about `PipeGrace`
+(200 ms) of each cancel. The price is a goroutine per call, and a thread while it runs (the
+vsock fd is blocking). Puts and gets are not cut short: they end on their own, and a get
+blocked on a pseudo-file such as /proc/kmsg holds no data.
+
+**tmpfs gets a quarter of the guest's RAM.** /tmp, /dev/shm and /run had no `size=`, so each
+could fill half of RAM. tmpfs pages stay until their files are deleted: there is no swap, and
+the OOM killer cannot free them. So a few puts to /tmp could leave no room for two calls, and
+with no user process left to kill, the kernel panics. The agent now mounts /tmp at 20%,
+/dev/shm at 4% and /run at 1% of RAM (under 52, 11 and 3 MiB in a 256 MiB guest), and a full
+tmpfs fails writes with ENOSPC. Large files belong on the rootfs disk. Root in the guest can
+still mount a bigger tmpfs and lose its own session that way, as it can by other means.
+
+**Agent calls end with their context, and say so.** The vsock handshake used only ctx's
+deadline. A cancel (Destroy, or a client that left) did not reach a guest that never answers
+the CONNECT, such as one whose uffd handler stopped, so Destroy waited out the op's whole
+deadline (10 min for an exec). Now a cancel interrupts the handshake too. A call that ctx cut
+short returns ctx's error (`context.DeadlineExceeded` or `context.Canceled`). That includes the
+case where the conn deadline, which is ctx's, fires just before ctx's own timer. The API maps a
+timeout to 504. It maps a client that went away to 499 (nginx's code), and does not log it as
+an internal error. The host also treats a reply over `MaxOutput` or `MaxFile` as a protocol
+error, and keeps at most 64 KiB of a reply's error text (`agentproto.MaxError`). A subverted
+agent could send 48 MiB of bytes that are not UTF-8, which decode to 144 MiB of U+FFFD that
+every error response would copy. The error is cut, not refused, because a real one can be long:
+"not found in PATH" quotes argv[0], which may be 2 MiB, and stays a 400. So what the host keeps
+of a reply, and copies and re-encodes for the API, is bounded by those caps, not by what the
+guest sends; only decoding one reply is bounded by `MaxMessage` alone.

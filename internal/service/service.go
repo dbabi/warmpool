@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -110,7 +111,14 @@ type Session struct {
 	// answer.
 	ctx    context.Context
 	cancel context.CancelFunc
+	slots  chan struct{} // one per agent call in flight (CallSlots)
 }
+
+// CallSlots bounds a session's agent calls in flight; more wait for a slot.
+// The agent is PID 1 of a 256 MiB guest and the kernel never OOM-kills it:
+// one call can cost it up to about 60 MiB, so two stay within half the
+// guest (DECISIONS.md, "Guest memory").
+const CallSlots = 2
 
 // Service is safe for concurrent use.
 type Service struct {
@@ -231,7 +239,8 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 		_ = m.Destroy()
 		return nil, s.shutdownErr(fmt.Errorf("init: %w", err))
 	}
-	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m}
+	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m,
+		slots: make(chan struct{}, CallSlots)}
 	sess.ctx, sess.cancel = context.WithCancel(s.ctx)
 	if src != SourceCold {
 		sess.Template = template
@@ -325,6 +334,25 @@ func (sess *Session) opContext(ctx context.Context, d time.Duration) (context.Co
 	return ctx, func() { stop(); cancel() }
 }
 
+// call sends req to the guest once a call slot is free, and returns how long
+// the guest call took (without the wait). The wait ends with ctx or
+// Destroy; d bounds the call itself.
+func (sess *Session) call(ctx context.Context, d time.Duration, req *agentproto.Request) (*agentproto.Response, time.Duration, error) {
+	select {
+	case sess.slots <- struct{}{}:
+		defer func() { <-sess.slots }()
+	case <-ctx.Done():
+		return nil, 0, fmt.Errorf("session busy: %w", ctx.Err())
+	case <-sess.ctx.Done():
+		return nil, 0, ErrNotFound
+	}
+	ctx, cancel := sess.opContext(ctx, d)
+	defer cancel()
+	start := time.Now()
+	resp, err := sess.m.Call(ctx, req)
+	return resp, time.Since(start), err
+}
+
 // opTimeout bounds a file put or get (the guest could hold one open
 // forever, reading a FIFO say) and a snapshot.
 const opTimeout = time.Minute
@@ -397,28 +425,39 @@ type ExecResult struct {
 // MaxExecTimeout caps one exec.
 const MaxExecTimeout = 10 * time.Minute
 
+// MaxArgs caps an exec's argv, env and dir together, in bytes. The guest's
+// execve takes at most 2 MiB of argv and env (a quarter of its 8 MiB stack
+// limit), and the cap bounds what a request costs the agent to read.
+const MaxArgs = 2 << 20
+
 // Exec runs a command.
 func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResult, error) {
 	if len(r.Argv) == 0 {
 		return nil, fmt.Errorf("%w: empty argv", ErrBadRequest)
 	}
-	timeout := time.Duration(r.TimeoutMS) * time.Millisecond
-	if timeout <= 0 || timeout > MaxExecTimeout {
-		timeout = MaxExecTimeout
+	n := len(r.Dir)
+	for _, a := range slices.Concat(r.Argv, r.Env) {
+		n += len(a)
+	}
+	if n > MaxArgs {
+		return nil, fmt.Errorf("%w: argv, env and dir over %d bytes", ErrBadRequest, MaxArgs)
+	}
+	// Compare before converting: a large TimeoutMS times time.Millisecond
+	// wraps around, possibly to under a millisecond (0 to the agent: none).
+	timeout := MaxExecTimeout
+	if r.TimeoutMS > 0 && r.TimeoutMS < int(MaxExecTimeout/time.Millisecond) {
+		timeout = time.Duration(r.TimeoutMS) * time.Millisecond
 	}
 	var out *ExecResult
 	err := s.with(ctx, id, false, func(sess *Session) error {
 		// The guest enforces the timeout; the host deadline is a backstop.
-		cctx, cancel := sess.opContext(ctx, timeout+5*time.Second)
-		defer cancel()
-		start := time.Now()
-		resp, err := sess.m.Call(cctx, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv, Env: r.Env,
-			Dir: r.Dir, Stdin: []byte(r.Stdin), TimeoutMS: int(timeout / time.Millisecond)})
+		resp, dur, err := sess.call(ctx, timeout+5*time.Second, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv,
+			Env: r.Env, Dir: r.Dir, Stdin: []byte(r.Stdin), TimeoutMS: int(timeout / time.Millisecond)})
 		if err != nil {
 			return err
 		}
 		out = &ExecResult{ExitCode: resp.ExitCode, Stdout: string(resp.Stdout), Stderr: string(resp.Stderr),
-			TimedOut: resp.TimedOut, Truncated: resp.Truncated, Duration: time.Since(start)}
+			TimedOut: resp.TimedOut, Truncated: resp.Truncated, Duration: dur}
 		return nil
 	})
 	return out, err
@@ -427,9 +466,7 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 // PutFile writes a file in a session.
 func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
 	return s.with(ctx, id, false, func(sess *Session) error {
-		ctx, cancel := sess.opContext(ctx, opTimeout)
-		defer cancel()
-		_, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
+		_, _, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
 		return err
 	})
 }
@@ -438,9 +475,7 @@ func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mod
 func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) {
 	var data []byte
 	err := s.with(ctx, id, false, func(sess *Session) error {
-		ctx, cancel := sess.opContext(ctx, opTimeout)
-		defer cancel()
-		resp, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpGet, Path: path})
+		resp, _, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpGet, Path: path})
 		if err != nil {
 			return err
 		}

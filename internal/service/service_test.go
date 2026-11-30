@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,7 +24,9 @@ type fakeMachine struct {
 	mu        sync.Mutex
 	l         *fakeLauncher
 	callDelay time.Duration
+	timeoutMS int          // of the last exec
 	calls     atomic.Int32 // Calls in flight
+	started   atomic.Int32 // Calls ever started
 	snaps     atomic.Int32 // Snapshots in flight
 	overlaps  atomic.Int32 // times a Snapshot ran alongside another op
 }
@@ -60,6 +64,7 @@ func (m *fakeMachine) Init(context.Context) error {
 	return nil
 }
 func (m *fakeMachine) Call(ctx context.Context, r *agentproto.Request) (*agentproto.Response, error) {
+	m.started.Add(1)
 	if m.destroyed.Load() {
 		return nil, errors.New("call on destroyed machine")
 	}
@@ -87,6 +92,7 @@ func (m *fakeMachine) Call(ctx context.Context, r *agentproto.Request) (*agentpr
 	defer m.mu.Unlock()
 	switch r.Op {
 	case agentproto.OpExec:
+		m.timeoutMS = r.TimeoutMS
 		return &agentproto.Response{ExitCode: len(r.Argv), Stdout: []byte(r.Argv[0] + string(r.Stdin)), TimedOut: r.TimeoutMS == 0}, nil
 	case agentproto.OpPut:
 		m.files[r.Path] = r.Data
@@ -284,6 +290,109 @@ func TestOps(t *testing.T) {
 	}
 	if _, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"x"}}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestExecLimits(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := sess.m.(*fakeMachine)
+	capMS := int(MaxExecTimeout / time.Millisecond)
+	// 18446744073710 ms is 2^64 ns plus 448 us: multiplied first, it wraps
+	// to under a millisecond, and the agent would get 0 (no timeout).
+	for in, want := range map[int]int{0: capMS, -1: capMS, 1500: 1500, capMS + 1: capMS, 18446744073710: capMS, math.MaxInt: capMS} {
+		if _, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"x"}, TimeoutMS: in}); err != nil {
+			t.Fatal(err)
+		}
+		m.mu.Lock()
+		got := m.timeoutMS
+		m.mu.Unlock()
+		if got != want {
+			t.Errorf("timeout_ms %d: agent got %d, want %d", in, got, want)
+		}
+	}
+	half := strings.Repeat("a", MaxArgs/2)
+	if _, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{half}, Env: []string{half}}); err != nil {
+		t.Fatalf("argv+env of MaxArgs: %v", err)
+	}
+	if _, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{half}, Env: []string{half}, Dir: "/"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("over MaxArgs: want ErrBadRequest, got %v", err)
+	}
+}
+
+// At most CallSlots agent calls run at once on a session (the guest agent
+// cannot afford more). The rest wait, and give up when their ctx ends or
+// the session is destroyed.
+func TestCallSlots(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := sess.m.(*fakeMachine)
+	m.callDelay = time.Hour
+	errc := make(chan error, CallSlots+1)
+	for i := 0; i < CallSlots+1; i++ {
+		go func() {
+			_, err := s.GetFile(ctx, sess.ID, "/fifo")
+			errc <- err
+		}()
+	}
+	waitFor(t, "calls in flight", func() bool { return m.calls.Load() == CallSlots })
+	time.Sleep(20 * time.Millisecond)
+	if n := m.calls.Load(); n != CallSlots {
+		t.Fatalf("%d calls in flight, want %d", n, CallSlots)
+	}
+	sctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := s.Exec(sctx, sess.ID, ExecRequest{Argv: []string{"x"}}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for a slot past the deadline: got %v", err)
+	}
+	if err := s.Destroy(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < CallSlots+1; i++ {
+		if err := <-errc; !errors.Is(err, ErrNotFound) {
+			t.Fatalf("after Destroy: want ErrNotFound, got %v", err)
+		}
+	}
+	// The waiter gave up when Destroy began, instead of taking a slot that a
+	// cancelled call freed and starting a guest call.
+	if n := m.started.Load(); n != CallSlots {
+		t.Fatalf("%d guest calls started, want %d", n, CallSlots)
+	}
+}
+
+// An exec's duration_ns is its guest call's, without the wait for a slot.
+func TestExecDurationExcludesSlotWait(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range CallSlots {
+		sess.slots <- struct{}{} // calls in flight
+	}
+	start := time.Now() // so the exec takes at least the 200 ms below
+	go func() { time.Sleep(200 * time.Millisecond); <-sess.slots }()
+	res, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); res.Duration >= waited/2 {
+		t.Fatalf("duration %v of an exec that took %v counts the wait for a slot", res.Duration, waited)
 	}
 }
 
