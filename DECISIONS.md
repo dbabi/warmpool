@@ -148,12 +148,27 @@ field cannot tell warmpoold's own builds from a client's state: a client's snaps
 cold-mode session also says `"boot"`, and that state cannot be rebuilt. A template built
 with another `-template` is deleted by hand.
 
-**Bench chunks record their template, and a resume needs chunk 0's.** Rebuilding `base`
-from the same binaries gives a new snapshot, and claim latency differs between such
+**Bench chunks record their template, and an out dir holds one template.** Rebuilding
+`base` from the same binaries gives a new snapshot, and claim latency differs between such
 snapshots by up to 2x (`results/template-variance-2026-11-30`: ready p50 184, 100 and
 107 ms). So once warmpoold has started, `scripts/bench-matrix.sh` writes the template's
-`created` time and `working_set_pages` from meta.json into `chunk-k.env`. If they differ
-from chunk 0's, it stops the daemon and exits before the bench, because merging would mix
-two snapshots. Cold chunks are checked too: build.sh rebuilds the rootfs and `base`
-together. Out dirs from before this change have no template line, so no chunk can be
-added to them.
+`created` time from meta.json into `chunk-k.env`. If it differs from that of any finished
+chunk 0 in the out dir, of any configuration, it stops the daemon and exits before the
+bench. Comparing only with the configuration's own chunk 0 missed a configuration's first
+chunk, and configurations in one out dir are compared with each other. Cold chunks are
+checked too: build.sh rebuilds the rootfs and `base` together. Out dirs from before this
+check have no template line, so no chunk can be added to them. `-prefetch` chunks also
+record `working_set_pages`, and they compare it with each other. No other configuration
+reads the working set, and warmpoold records a missing one (left by a daemon that died
+after publishing the template) only with `-prefetch`. So for the other configurations a
+new count is still the same snapshot, and comparing it would stop valid runs.
+
+**Scripts never let Lima start the VM.** From a terminal, `limactl shell` on a stopped
+instance asks "Do you want to start the instance now?" (Lima 2.3.0: `--tty` defaults to
+isatty(stdout)), and Enter starts it with no memory check (BRIEF rule 3). So
+`scripts/isolation-run.sh` probes with `limactl shell --tty=false`: a stopped VM fails the
+probe and gets the start that waits for 25% free memory. `scripts/vm.sh` passes
+`--tty=false` too, so on a stopped VM it fails with Lima's "instance is stopped" error.
+Lima still gives ssh a terminal when stdout is one, so `scripts/vm.sh bash` stays
+interactive. bench-matrix.sh is unchanged: it runs limactl in the background, where stdin
+is /dev/null, and Lima asks only when stdin is a terminal.

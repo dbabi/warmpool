@@ -7,8 +7,9 @@
 # directly in nested-VM latency). If the VM dies (macOS Hypervisor.framework
 # abort, see results/hvf-crash/), the crash is logged, the VM is restarted
 # and the chunk is rerun. Chunks are merged with `warmpool summarize`.
-# Rerunning into the same out dir resumes; it stops if a chunk there came
-# from another build, config or template snapshot.
+# Rerunning into the same out dir resumes; it stops if a chunk of the same
+# configuration came from another build or config, or if any chunk there ran
+# on another template snapshot.
 #
 # Usage: scripts/bench-matrix.sh <out-dir-inside-repo> [n] [chunk] [configs...]
 set -euo pipefail
@@ -138,34 +139,49 @@ stop_daemon() {
 }
 
 # chunk_id FLAGS...: what chunks must share to be merged: the daemon flags and
-# the binaries they ran (the agent is also in the rootfs). They must also
-# share the template snapshot, which is known once warmpoold has started
-# (same_template).
+# the binaries they ran (the agent is also in the rootfs). Every chunk in the
+# out dir must also share the template snapshot, which is known once
+# warmpoold has started (same_template).
 chunk_id() {
 	echo "config: warmpoold $*"
 	echo "build: $( (cd bin/linux && shasum -a 256 warmpoold warmpool warmpool-agent) | shasum -a 256 | cut -c1-16)"
 }
 
-# template_id: which snapshot warmpoold restores from (it builds the template
-# when it is missing): its created time and recorded working-set size.
+# template_id FLAGS...: which snapshot warmpoold restores from (it builds the
+# template when it is missing): its created time. With -prefetch also the
+# size of the working set it prefetches. No other config reads the working
+# set, and warmpoold records a missing one only with -prefetch, so for the
+# others a new size is the same snapshot.
 # shortcut: reads the default -state and -template; parse them from the
 # flags if a matrix line sets either.
 template_id() {
-	vm cat /srv/warmpool/state/templates/base/meta.json | grep -oE '"(created|working_set_pages)": *"?[^",}]*' |
+	local keys=created
+	case " $* " in *" -prefetch "*) keys='created|working_set_pages' ;; esac
+	vm cat /srv/warmpool/state/templates/base/meta.json | grep -oE "\"($keys)\": *\"?[^\",}]*" |
 		sed 's/[" ]//g; s/:/=/' | paste -sd ' ' -
 }
 
-# same_template DIR LINE: a chunk must run on chunk 0's template. Rebuilds
-# from the same binaries differ by up to 2x in warm latency
-# (results/template-variance-2026-11-30), so merging them would mix two
-# distributions. Stops the daemon and exits if the template changed.
+# same_template LINE: an out dir measures one template snapshot, so LINE must
+# match the template line of every finished chunk 0 there, of any config.
+# Rebuilds from the same binaries differ by up to 2x in warm latency
+# (results/template-variance-2026-11-30). A chunk from before this check has
+# no template line, so its out dir takes no new chunk. Stops the daemon and
+# exits if the template differs.
 same_template() {
-	local first
-	first=$(grep '^template: ' "$1/chunk-0.env" || echo "template: not recorded")
-	[ "$first" = "$2" ] && return 0
-	echo "$1: the template is not chunk 0's (chunk 0: ${first#template: }; now: ${2#template: }); use a new out dir" >&2
-	stop_daemon
-	exit 1
+	local f ref now
+	for f in "$out"/*/chunk-0.csv; do
+		[ -f "$f" ] || continue
+		ref=$(grep '^template: ' "${f%.csv}.env" || echo "template: not recorded")
+		now=$1
+		# Only -prefetch chunks record the working set: compare it when both did.
+		if [[ $ref != *" working_set_pages="* || $now != *" working_set_pages="* ]]; then
+			ref=${ref% working_set_pages=*} now=${now% working_set_pages=*}
+		fi
+		[ "$ref" = "$now" ] && continue
+		echo "${f%.csv}.env ran on another template (${ref#template: }; now: ${now#template: }); use a new out dir" >&2
+		stop_daemon
+		exit 1
+	done
 }
 
 run_chunk() { # dir k mode iters flags...
@@ -177,9 +193,9 @@ run_chunk() { # dir k mode iters flags...
 		echo "mac_load_before: $(sysctl -n vm.loadavg)"
 	} > "$dir/chunk-$k.env"
 	start_daemon "$@" &&
-		tpl="template: $(template_id)" &&
+		tpl="template: $(template_id "$@")" &&
 		echo "$tpl" >> "$dir/chunk-$k.env" &&
-		same_template "$dir" "$tpl" &&
+		same_template "$tpl" &&
 		vm bin/linux/warmpool bench -mode "$mode" -n "$iters" -out "$dir/chunk-$k" > /dev/null &&
 		echo "mac_load_after: $(sysctl -n vm.loadavg)" >> "$dir/chunk-$k.env" &&
 		vm bash -c 'cat /tmp/warmpool-daemon.log' > "$dir/chunk-$k.daemon.log" &&

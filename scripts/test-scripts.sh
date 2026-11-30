@@ -4,8 +4,9 @@
 # scripts run from a scratch copy of the repo reached through a symlink, with
 # stub limactl, memory_pressure, pgrep, go and sleep first on PATH, stub
 # scripts/vm.sh and scripts/build-rootfs.sh, and HOME in the scratch dir, so
-# nothing touches Lima, a VM or the network. The copy is a git repo with
-# results/ committed, as this one is.
+# nothing touches Lima, a VM or the network. Like Lima, the stub limactl
+# offers to start a stopped VM when run from a terminal; script(1) gives a
+# run one. The copy is a git repo with results/ committed, as this one is.
 # Run on the Mac: scripts/test-scripts.sh
 set -euo pipefail
 src="$(cd -P "$(dirname "$0")/.." && pwd -P)"
@@ -27,7 +28,14 @@ cat > "$t/bin/limactl" <<'EOF'
 echo "limactl $*" >> "$T/calls"
 case $1 in
 list) cat "$T/instances" ;;
-shell) [ -f "$T/up" ] ;;
+shell)
+	# As Lima 2.3.0 from a terminal (--tty defaults to isatty(stdout)): ask
+	# whether to start a stopped VM; Enter starts it.
+	if [ ! -f "$T/up" ] && [ -t 0 ] && [ -t 1 ] && [ "$2" != --tty=false ]; then
+		echo "limactl asked to start the VM; Enter started it" >> "$T/calls"
+		touch "$T/up"
+	fi
+	[ -f "$T/up" ] ;;
 stop) rm -f "$T/up" ;;
 start) touch "$T/up"; echo 5001 > "$HOME/.lima/warmpool/vz.pid" ;;
 *) exit 1 ;;
@@ -102,7 +110,7 @@ check() { # what, then a command that must succeed
 		echo "ok   $what"
 	else
 		echo "FAIL $what"
-		sed 's/^/     | /' "$t/out"
+		awk '{ print "     | " $0 }' "$t/out" # ends the last line even without a newline (^D from run_tty)
 		fails=$((fails + 1))
 	fi
 }
@@ -115,6 +123,12 @@ run() { # script args...: run a scratch script via the symlink; output in $t/out
 	shift
 	rc=0
 	(cd "$t/link/repo" && "scripts/$s" "$@") > "$t/out" 2>&1 || rc=$?
+}
+run_tty() { # as run, with stdin and stdout on a terminal
+	local s=$1
+	shift
+	rc=0
+	(cd "$t/link/repo" && script -q /dev/null "scripts/$s" "$@" < /dev/null) > "$t/out" 2>&1 || rc=$?
 }
 : > "$t/out"
 
@@ -142,15 +156,18 @@ run isolation-run.sh results/iso 2
 check "isolation-run: runs" [ "$rc" = 0 ]
 check "isolation-run: -out is the physical path" has "-out $repo/results/iso " "$st/calls"
 
-# A stopped VM, and too little free memory at first (BRIEF rule 3).
+# A stopped VM, too little free memory at first (BRIEF rule 3), and a run
+# from a terminal, where Lima would offer to start the VM.
 rm -f "$st/up"
 touch "$st/low-mem"
 : > "$st/calls"
-PATH="$t/fastbin:$PATH" run isolation-run.sh results/iso 2
+PATH="$t/fastbin:$PATH" run_tty isolation-run.sh results/iso 2
 check "isolation-run: starts a stopped VM" [ "$rc" = 0 ]
+check "isolation-run: does not let Lima start it" lacks "limactl asked to start" "$st/calls"
 check "isolation-run: waits for 25% free memory, then starts the VM" \
 	[ "$(grep -E '^(memory_pressure|sleep|limactl start)' "$st/calls" | tr '\n' ,)" = \
 		"memory_pressure -Q,sleep 10,memory_pressure -Q,limactl start warmpool --tty=false," ]
+check "vm.sh: does not let Lima start a stopped VM either" grep -q 'limactl shell --tty=false ' "$src/scripts/vm.sh"
 : > "$st/calls" # the checks below look for their own calls
 
 rm -f "$st/up"
@@ -162,8 +179,8 @@ check "bench-matrix: logs a VM stopped at start" has "VM not running at start" "
 check "bench-matrix: does not count it as a crash" has "crashes: 0"
 check "bench-matrix: paths given to the VM are physical" has "-out $m/cold/chunk-0" "$st/calls"
 check "bench-matrix: the chunk records its build" has "build: " "$m/cold/chunk-0.env"
-check "bench-matrix: the chunk records its template" \
-	grep -qx "template: created=2026-11-30T06:39:50.582149258Z working_set_pages=9" "$m/cold/chunk-0.env"
+check "bench-matrix: the chunk records its template, not the working set (no -prefetch)" \
+	grep -qx "template: created=2026-11-30T06:39:50.582149258Z" "$m/cold/chunk-0.env"
 
 n=$(benches)
 run bench-matrix.sh results/m 2 1 cold
@@ -209,19 +226,39 @@ run bench-matrix.sh results/p 4 1 cold
 check "provenance: a source change is -dirty" grep -qx "source: $sha-dirty" "$p/cold/chunk-3.env"
 check "provenance: ENV.txt says so too" [ "$(grep '^commit: ' "$p/ENV.txt" | tail -1)" = "commit: $sha-dirty" ]
 
-# Same binaries, but warmpoold rebuilt base (build.sh deleted it) or
-# re-recorded its working set: the next chunk would mix two snapshots.
+# Same binaries, but warmpoold rebuilt base (build.sh deleted it): an out dir
+# measures one snapshot, so no config may add a chunk.
 n=$(benches)
 meta 2026-11-30T07:00:00.000000001Z 9
 run bench-matrix.sh results/p 5 1 cold
 check "rebuilt template: exits 1" [ "$rc" = 1 ]
-check "rebuilt template: says why" has "the template is not chunk 0's"
+check "rebuilt template: says why" has "cold/chunk-0.env ran on another template"
 check "rebuilt template: runs no chunk" [ "$(benches)" = "$n" ]
 check "rebuilt template: stops the daemon" has "daemon still running" <(tail -n 1 "$st/calls")
+run bench-matrix.sh results/p 1 1 restore-file
+check "rebuilt template: a config new to the out dir exits 1 too" [ "$rc" = 1 ]
+check "rebuilt template: it runs no chunk" [ "$(benches)" = "$n" ]
+# warmpoold recorded a missing working set (it does only with -prefetch, the
+# only reader): the snapshot is the same, so only -prefetch chunks compare it.
 meta 2026-11-30T06:39:50.582149258Z 10
 run bench-matrix.sh results/p 5 1 cold
-check "re-recorded working set: exits 1" [ "$rc" = 1 ]
-check "re-recorded working set: runs no chunk" [ "$(benches)" = "$n" ]
+check "new working set: cold takes the chunk" [ "$rc" = 0 ]
+check "new working set: cold runs it" [ "$(benches)" = $((n + 1)) ]
+run bench-matrix.sh results/p 1 1 restore-uffd-ws
+check "-prefetch: joins the out dir on the same snapshot" [ "$rc" = 0 ]
+check "-prefetch: records the working set" \
+	grep -qx "template: created=2026-11-30T06:39:50.582149258Z working_set_pages=10" "$p/restore-uffd-ws/chunk-0.env"
+n=$(benches)
+meta 2026-11-30T06:39:50.582149258Z 11
+run bench-matrix.sh results/p 2 1 restore-uffd-ws
+check "new working set, -prefetch: exits 1" [ "$rc" = 1 ]
+check "new working set, -prefetch: runs no chunk" [ "$(benches)" = "$n" ]
+meta 2026-11-30T06:39:50.582149258Z 9
+sed -i '' '/^template: /d' "$m"/cold/chunk-*.env # as written before the template check
+run bench-matrix.sh results/m 1 1 restore-file
+check "out dir from before the template check: exits 1" [ "$rc" = 1 ]
+check "out dir from before the template check: says why" has "(not recorded; now: created="
+check "out dir from before the template check: runs no chunk" [ "$(benches)" = "$n" ]
 rm "$st/meta.json"
 run bench-matrix.sh results/q 1 1 cold
 check "unreadable template: exits 1" [ "$rc" = 1 ]
