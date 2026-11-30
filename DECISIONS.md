@@ -82,9 +82,20 @@ Lima forwards nothing from this VM to the Mac.
 execs per VM), and reflink uses `cp --reflink=always`. This avoids a netlink dependency for
 a few ms per VM, a cost the warm pool hides.
 
-**Firecracker gets Pdeathsig=SIGKILL, and startup removes stale jails.** If warmpoold dies,
-its microVMs die with it. The next start removes jail directories, `warmpool-*` netns and
-cgroups left under its own state dir. It touches nothing it did not create.
+**A reaper kills a dead warmpoold's microVMs, a lock allows one warmpoold per state dir, and
+startup removes stale jails.** Pdeathsig covers only the jailer: the kernel clears it when
+the jailer switches to the VM's uid to exec Firecracker. So each Manager starts a reaper
+process (`internal/vm/reaper.go`, not the guest's PID 1 reaper). It waits for EOF on a pipe
+whose write end only warmpoold holds. However warmpoold exits, the kernel closes that end,
+and the reaper writes `cgroup.kill` for every jail under the state dir. warmpoold takes an
+exclusive flock on `<state>/lock`; the reaper inherits it and keeps it until its kills are
+done.
+A restarted warmpoold waits for that lock. So the old reaper never sees the new daemon's
+jails, the new daemon never removes the old one's live jails as stale, and the old daemon's
+shutdown cannot remove the new one's API socket. The scripts restart with `pkill; sleep 1`
+and do not wait for the old daemon; the lock makes that safe. With the lock held, startup
+removes jail directories, `warmpool-*` netns and cgroups left under its own state dir. It
+touches nothing it did not create.
 
 **Measure under the shared host's load, and record it.** The Mac runs other workflows' VMs.
 An early probe showed a 6x guest slowdown that was entirely host contention (load average 75+

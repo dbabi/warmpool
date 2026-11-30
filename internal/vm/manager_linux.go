@@ -58,6 +58,7 @@ type Template struct {
 type Manager struct {
 	cfg   Config
 	slots *Slots
+	lock  *os.File // state dir lock, held for the life of the process
 }
 
 // Machine is one running (or paused) microVM.
@@ -79,8 +80,8 @@ type Machine struct {
 	destroyErr  error
 }
 
-// NewManager checks the config, creates state directories and removes
-// leftovers of a previous run.
+// NewManager checks the config, creates state directories, waits until no
+// other warmpoold uses them, and removes leftovers of a previous run.
 func NewManager(cfg Config) (*Manager, error) {
 	cfg.Defaults()
 	for _, p := range []string{cfg.Firecracker, cfg.Jailer, cfg.Kernel, cfg.BaseRootfs} {
@@ -100,8 +101,17 @@ func NewManager(cfg Config) (*Manager, error) {
 	if err := m.setupCgroup(); err != nil {
 		return nil, err
 	}
+	// One warmpoold per state dir. A restart that does not wait for the old
+	// daemon to exit would otherwise remove its live jails as stale, and the
+	// old daemon's reaper would then kill the new one's microVMs.
+	lock, err := lockStateDir(filepath.Join(cfg.StateDir, "lock"))
+	if err != nil {
+		return nil, fmt.Errorf("vm: lock state dir: %w", err)
+	}
+	m.lock = lock
 	m.cleanupStale()
-	if _, err := startReaper(filepath.Dir(cfg.jailDir("x")), m.cgroupDir()); err != nil {
+	if _, err := startReaper(filepath.Dir(cfg.jailDir("x")), m.cgroupDir(), lock, ""); err != nil {
+		lock.Close()
 		return nil, fmt.Errorf("vm: start reaper: %w", err)
 	}
 	return m, nil

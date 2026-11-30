@@ -17,6 +17,7 @@ func TestDebugTimings(t *testing.T) {
 		t.Skip("WARMPOOL_DEBUG=1")
 	}
 	m := integrationManager(t)
+	defer func(old string) { m.cfg.BootArgs = old }(m.cfg.BootArgs) // m is shared with other tests
 	m.cfg.BootArgs = os.Getenv("WARMPOOL_BOOTARGS")
 	ctx := context.Background()
 	_ = m.DeleteTemplate("dbg")

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,19 +85,29 @@ func integrationManager(t *testing.T) *Manager {
 	if os.Getenv("WARMPOOL_INTEGRATION") != "1" {
 		t.Skip("set WARMPOOL_INTEGRATION=1 (root, KVM, setup-host.sh)")
 	}
-	m, err := NewManager(Config{
-		Firecracker: "/srv/warmpool/bin/firecracker",
-		Jailer:      "/srv/warmpool/bin/jailer",
-		Kernel:      "/srv/warmpool/images/vmlinux",
-		BaseRootfs:  "/srv/warmpool/images/rootfs.ext4",
-		StateDir:    "/srv/warmpool/test-state",
-		MaxVMs:      8,
-		MemMiB:      128,
+	// One Manager per process: it holds the state dir lock until exit, so a
+	// second NewManager here would wait forever.
+	itest.once.Do(func() {
+		itest.m, itest.err = NewManager(Config{
+			Firecracker: "/srv/warmpool/bin/firecracker",
+			Jailer:      "/srv/warmpool/bin/jailer",
+			Kernel:      "/srv/warmpool/images/vmlinux",
+			BaseRootfs:  "/srv/warmpool/images/rootfs.ext4",
+			StateDir:    "/srv/warmpool/test-state",
+			MaxVMs:      8,
+			MemMiB:      128,
+		})
 	})
-	if err != nil {
-		t.Fatal(err)
+	if itest.err != nil {
+		t.Fatal(itest.err)
 	}
-	return m
+	return itest.m
+}
+
+var itest struct {
+	once sync.Once
+	m    *Manager
+	err  error
 }
 
 func execOK(t *testing.T, mc *Machine, argv ...string) string {
@@ -115,6 +126,7 @@ func execOK(t *testing.T, mc *Machine, argv ...string) string {
 
 func TestBootSnapshotRestore(t *testing.T) {
 	m := integrationManager(t)
+	inUse := m.InUse() // m is shared; another test may have leaked a VM
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_ = m.DeleteTemplate("itest")
@@ -174,8 +186,8 @@ func TestBootSnapshotRestore(t *testing.T) {
 			t.Fatalf("cgroup left: %v", err)
 		}
 	}
-	if m.InUse() != 0 {
-		t.Fatalf("slots in use: %d", m.InUse())
+	if m.InUse() != inUse {
+		t.Fatalf("slots in use: %d, %d at start", m.InUse(), inUse)
 	}
 	if err := m.DeleteTemplate("itest"); err != nil {
 		t.Fatal(err)
