@@ -52,6 +52,8 @@ type Template struct {
 	Source  string    `json:"source"` // "boot" or the session it came from
 	// WorkingSet is the number of recorded page offsets in ws.json.
 	WorkingSet int `json:"working_set_pages,omitempty"`
+	// Selection records how this template was chosen among candidates.
+	Selection string `json:"selection,omitempty"`
 }
 
 // Manager creates microVMs.
@@ -663,6 +665,26 @@ func (m *Manager) DeleteTemplate(name string) error {
 		return err
 	}
 	return os.RemoveAll(dir)
+}
+
+// RenameTemplate moves template from to name to, which must not exist.
+// note is stored in the metadata (for example how the template was chosen).
+func (m *Manager) RenameTemplate(from, to, note string) error {
+	t, err := m.LoadTemplate(from)
+	if err != nil {
+		return err
+	}
+	if !ValidName(to) {
+		return fmt.Errorf("vm: bad template name %q", to)
+	}
+	if _, err := os.Stat(m.cfg.TemplateDir(to)); err == nil {
+		return fmt.Errorf("vm: template %s exists", to)
+	}
+	if err := os.Rename(m.cfg.TemplateDir(from), m.cfg.TemplateDir(to)); err != nil {
+		return err
+	}
+	t.Name, t.Selection = to, note
+	return writeJSON(filepath.Join(m.cfg.TemplateDir(to), "meta.json"), t)
 }
 
 func writeJSON(path string, v any) error {
