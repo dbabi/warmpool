@@ -1,0 +1,18 @@
+# scripts/vm.sh env WARMPOOL_INTEGRATION=1 WARMPOOL_RNG=1 go test -count=1 -v -run TestCloneRNGWithoutInit ./internal/vm/
+# 2026-11-30T04:42:43Z, Firecracker v1.18.0, guest kernel 6.1.155, template snapshotted right after boot
+=== RUN   TestCloneRNGWithoutInit
+    rng_linux_test.go:56: clone 0 before Init: "6db67e70d3ef5d31806d92f338664b21\n9a14b474-73cb-43af-851b-6085af5afab5"
+    rng_linux_test.go:57: clone 1 before Init: "59bca06982339609325adda967892e22\nb4594165-7661-48e8-9b22-90714ecaf5b3"
+    rng_linux_test.go:58: clone 0 after Init:  "c67076f83ed23dda59351f46a19be42f\n9a14b474-73cb-43af-851b-6085af5afab5"
+    rng_linux_test.go:59: clone 1 after Init:  "95e690877c1cb6c73f55c7240e57e729\nb4594165-7661-48e8-9b22-90714ecaf5b3"
+    rng_linux_test.go:61: urandom identical across clones before Init: false
+--- PASS: TestCloneRNGWithoutInit (22.86s)
+PASS
+ok  	github.com/dbabi/warmpool/internal/vm	22.870s
+
+# Reading: two clones of one snapshot already produced different /dev/urandom bytes before
+# warmpoold's Init (64 credited bytes via RNDADDENTROPY). The likely cause is the 6.1 kernel's
+# time-based CRNG reseed after restore, which mixes in fresh interrupt timing. That depends
+# on timing (the reseed interval and whatever interrupts arrive) and is not guaranteed, so
+# Init stays the deterministic guarantee. boot_id also differs because it is generated on
+# first read, which happens after restore here.
