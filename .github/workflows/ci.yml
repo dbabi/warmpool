@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint (gofmt, vet x3, shellcheck, mascot)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - name: go vet (linux/amd64, linux/arm64, darwin/arm64)
+        run: |
+          go vet ./...
+          GOOS=linux GOARCH=arm64 go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+      - name: mascot (grids, build script tests, committed images up to date)
+        if: hashFiles('mascot/build.py') != ''
+        run: |
+          python3 mascot/build.py --verify
+          python3 -m unittest discover -s mascot -v
+
+  test-linux:
+    name: test (linux, race; uffd and entropy tests as root)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go test -race
+        run: go test -race -count=1 ./...
+      - name: root-only tests (real userfaultfd, RNDADDENTROPY/RNDRESEEDCRNG)
+        # /dev/userfaultfd and the RNG ioctls need root. KVM tests are not
+        # run here: they need /dev/kvm and Firecracker (WARMPOOL_INTEGRATION=1).
+        run: |
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
+            go test -race -count=3 -v -run 'Test(ServesFaults|Prefetch|Close|Stops|Rejects|Faulting|FaultErr|IsZero|AddEntropyRoot)' \
+            ./internal/uffd ./internal/agent 2>&1 | tee uffd.log
+          if grep -q -- '--- SKIP' uffd.log; then echo "a root-only test skipped"; exit 1; fi
+
+  test-macos:
+    name: test (macos, race)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go test -race
+        run: go test -race -count=1 ./...

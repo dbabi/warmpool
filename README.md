@@ -1,3 +1,10 @@
+<p align="center">
+  <a href="https://github.com/dbabi/warmpool/actions/workflows/ci.yml"><img src="https://github.com/dbabi/warmpool/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/dbabi/warmpool" alt="License: Apache-2.0"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/dbabi/warmpool" alt="Go version"></a>
+  <img src="https://img.shields.io/badge/status-v0%2C%20nested--KVM%20numbers-orange" alt="Status: v0, numbers from nested KVM">
+</p>
+
 # warmpool
 
 Firecracker microVM sandboxes that start from snapshots, with a warm pool of pre-restored
