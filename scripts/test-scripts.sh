@@ -156,7 +156,7 @@ run isolation-run.sh results/iso 2
 check "isolation-run: runs" [ "$rc" = 0 ]
 check "isolation-run: -out is the physical path" has "-out $repo/results/iso " "$st/calls"
 
-# A stopped VM, too little free memory at first (BRIEF rule 3), and a run
+# A stopped VM, too little free memory at first (the shared-host rule), and a run
 # from a terminal, where Lima would offer to start the VM.
 rm -f "$st/up"
 touch "$st/low-mem"

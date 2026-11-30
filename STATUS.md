@@ -2,7 +2,7 @@
 
 Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub repo.
 
-## v0 done criteria (BRIEF.md)
+## v0 done criteria
 - **Restore-to-first-exec p50 and p99 vs cold boot, raw data in `results/`:** yes.
   `results/latency-v0/` (shipped code, n = 100 per path, interleaved) and
   `results/latency-final2/`. Best path: 57 ms p50 vs 2,726 ms cold. README has the table and
@@ -53,7 +53,7 @@ Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub r
    (`results/pause-age-2026-11-30/run.sh`).
 4. A long stress run, to confirm the crash is Mac-only.
 
-## Next (BRIEF "Later")
+## Next
 - Egress through brokers like agent-gateway's (today guests have no egress at all).
 - Memory deduplication (uffd already shares the template's page cache and maps zero pages;
   next: KSM or shared read-only mappings for running pools).

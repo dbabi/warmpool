@@ -18,7 +18,7 @@ for try in 1 2 3; do
 	# VM, and Enter would start it with no memory check.
 	if ! limactl shell --tty=false warmpool true > /dev/null 2>&1; then
 		limactl stop -f warmpool > /dev/null 2>&1 || true
-		# BRIEF rule 3: start the VM only with at least 25% of memory free.
+		# Shared-host rule: start the VM only with at least 25% of memory free.
 		until [ "$(memory_pressure -Q | awk '/percentage/{print $5+0}')" -ge 25 ]; do sleep 10; done
 		limactl start warmpool --tty=false > /dev/null 2>&1
 	fi

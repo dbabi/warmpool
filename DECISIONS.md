@@ -4,6 +4,14 @@ Each entry: what was decided, and why. Newest last.
 
 ## 2026-11-29
 
+**Shared-host rules.** The Mac also runs other projects' VMs, so warmpool keeps to these:
+one VM of its own at a time (4 vCPUs, 6 GiB), started only when at least 25% of memory is
+free, and stopped when not in use. Its VMs, containers and temp files are named
+`warmpool*`. It never stops or kills VMs, containers or processes it did not start. Its own
+listeners use 127.0.0.1:18150-18159 or Unix sockets. The project stays under 30 GB of disk.
+Probes and tests touch only this machine and its own sandboxes, with fake credentials
+and capped resource tests. Scripts refer to this as "the shared-host rule".
+
 **KVM via nested virtualization in Lima (vz).** The Mac has no /dev/kvm. A Lima VM with
 `vmType: vz` and `nestedVirtualization: true` (4 vCPU, 6 GiB, `lima/warmpool.yaml`) exposes
 /dev/kvm, and Firecracker v1.18.0 boots in it. Everything KVM-dependent runs there; pure-Go
@@ -248,7 +256,7 @@ new count is still the same snapshot, and comparing it would stop valid runs.
 
 **Scripts never let Lima start the VM.** From a terminal, `limactl shell` on a stopped
 instance asks "Do you want to start the instance now?" (Lima 2.3.0: `--tty` defaults to
-isatty(stdout)), and Enter starts it with no memory check (BRIEF rule 3). So
+isatty(stdout)), and Enter starts it with no memory check (the shared-host rule). So
 `scripts/isolation-run.sh` probes with `limactl shell --tty=false`: a stopped VM fails the
 probe and gets the start that waits for 25% free memory. `scripts/vm.sh` passes
 `--tty=false` too, so on a stopped VM it fails with Lima's "instance is stopped" error.

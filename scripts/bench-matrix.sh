@@ -96,7 +96,7 @@ crash_report() {
 
 # ensure_vm [start]: make sure the VM answers, restarting it if not. A VM
 # that stops answering during the run is logged as a crash (counted at the
-# end). One that is down at the start may just be stopped (BRIEF rule 3), so
+# end). One that is down at the start may just be stopped (the shared-host rule), so
 # the first call passes "start" and that is not counted.
 ensure_vm() {
 	# `limactl start` on a missing instance creates one from Lima's default
