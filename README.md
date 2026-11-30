@@ -25,7 +25,8 @@ A single Go daemon (`warmpoold`) does the following:
 - tears everything down: process, uffd handler, netns, jail and cgroup, verified after
   every run
 
-API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopback only):
+API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopback only; and,
+for a scheduler across hosts, optional mutual TLS on a private address, with `-listen-tls`):
 
 | method | path | |
 |---|---|---|
