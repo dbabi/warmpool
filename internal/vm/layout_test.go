@@ -61,7 +61,7 @@ func TestLayout(t *testing.T) {
 	if !strings.Contains(c.bootArgs(), "ip=172.16.0.2::172.16.0.1:") || !strings.Contains(c.bootArgs(), "init=/sbin/warmpool-agent") {
 		t.Fatal(c.bootArgs())
 	}
-	if c.MemMiB != 256 || c.UIDBase != 30000 {
+	if c.MemMiB != 256 || c.UIDBase != 30000 || c.netnsName("abc") != "warmpool-abc" {
 		t.Fatalf("%+v", c)
 	}
 }

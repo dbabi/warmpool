@@ -51,6 +51,7 @@ type Config struct {
 	VCPUs       int
 	MemMiB      int
 	CgroupName  string // parent cgroup v2 directory name
+	NetnsPrefix string // network namespaces are named NetnsPrefix + VM id
 	BootArgs    string // extra kernel args
 }
 
@@ -70,6 +71,9 @@ func (c *Config) Defaults() {
 	}
 	if c.CgroupName == "" {
 		c.CgroupName = "warmpool"
+	}
+	if c.NetnsPrefix == "" {
+		c.NetnsPrefix = "warmpool-"
 	}
 }
 
@@ -123,7 +127,7 @@ func (c *Config) bootArgs() string {
 // used to record a template's working set and to prewarm pool VMs.
 var WarmupCommands = [][]string{{"true"}, {"sh", "-c", "echo; ls / >/dev/null; cat /etc/hostname"}}
 
-func netnsName(id string) string { return "warmpool-" + id }
+func (c *Config) netnsName(id string) string { return c.NetnsPrefix + id }
 
 var idRe = regexp.MustCompile(`^[a-z0-9-]{1,48}$`)
 

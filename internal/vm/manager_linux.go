@@ -111,7 +111,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	}
 	m.lock = lock
 	jails := filepath.Dir(cfg.jailDir("x"))
-	cleanupStale(jails, m.cgroupDir())
+	cleanupStale(jails, m.cgroupDir(), cfg.NetnsPrefix)
 	if _, err := startReaper(jails, m.cgroupDir(), lock, ""); err != nil {
 		lock.Close()
 		return nil, fmt.Errorf("vm: start reaper: %w", err)
@@ -182,7 +182,7 @@ func (m *Manager) prepare(rootfsSrc string, extra map[string]string) (_ *Machine
 	}
 	t = mc.phase("jail", t)
 
-	ns := netnsName(mc.ID)
+	ns := m.cfg.netnsName(mc.ID)
 	if err := runIP(nil, "netns", "add", ns); err != nil {
 		return mc, err
 	}
@@ -210,7 +210,7 @@ func (m *Manager) spawn(mc *Machine) error {
 		"--exec-file", m.cfg.Firecracker,
 		"--uid", strconv.Itoa(mc.uid), "--gid", strconv.Itoa(mc.uid),
 		"--chroot-base-dir", m.cfg.jailBase(),
-		"--netns", "/var/run/netns/" + netnsName(mc.ID),
+		"--netns", "/var/run/netns/" + m.cfg.netnsName(mc.ID),
 		"--cgroup-version", "2",
 		"--parent-cgroup", m.cfg.CgroupName,
 		"--cgroup", "memory.max=" + strconv.Itoa(memMax),
@@ -669,7 +669,7 @@ func (mc *Machine) destroy() error {
 	if mc.logf != nil {
 		_ = mc.logf.Close()
 	}
-	if err := removeJail(filepath.Dir(m.cfg.jailDir(mc.ID)), m.cgroupDir(), mc.ID); err != nil {
+	if err := removeJail(filepath.Dir(m.cfg.jailDir(mc.ID)), m.cgroupDir(), m.cfg.NetnsPrefix, mc.ID); err != nil {
 		errs = append(errs, err)
 	}
 	m.slots.Release(mc.slot)

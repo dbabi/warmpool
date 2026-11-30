@@ -15,10 +15,10 @@ import (
 )
 
 // cleanupStale removes the jails a crashed run left under jails, each with
-// its netns and its cgroup under cgroups. It acts only on ids it finds
-// there: netns names and cgroups are host-wide, and another Manager with
-// its own state dir (an integration test's) may own the rest.
-func cleanupStale(jails, cgroups string) {
+// its netns (netnsPrefix + id) and its cgroup under cgroups. It acts only
+// on ids it finds there: netns names and cgroups are host-wide, and another
+// Manager with its own state dir (an integration test's) may own the rest.
+func cleanupStale(jails, cgroups, netnsPrefix string) {
 	ents, _ := os.ReadDir(jails)
 	for _, e := range ents {
 		id := e.Name()
@@ -27,7 +27,7 @@ func cleanupStale(jails, cgroups string) {
 		}
 		log.Printf("vm: removing stale jail %s", id)
 		killJailed(filepath.Join(cgroups, id))
-		if err := removeJail(jails, cgroups, id); err != nil {
+		if err := removeJail(jails, cgroups, netnsPrefix, id); err != nil {
 			log.Printf("vm: kept stale jail %s for the next start: %v", id, err)
 		}
 	}
@@ -47,13 +47,13 @@ func killJailed(cgroup string) {
 	time.Sleep(50 * time.Millisecond)
 }
 
-// removeJail deletes microVM id's netns and its cgroup under cgroups, then
-// its jail dir under jails. The jail dir is the only record that this state
-// dir owns id, so it goes last, and stays if the netns or the cgroup is
-// left: the next start finds it and tries again.
-func removeJail(jails, cgroups, id string) error {
+// removeJail deletes microVM id's netns (netnsPrefix + id) and its cgroup
+// under cgroups, then its jail dir under jails. The jail dir is the only
+// record that this state dir owns id, so it goes last, and stays if the
+// netns or the cgroup is left: the next start finds it and tries again.
+func removeJail(jails, cgroups, netnsPrefix, id string) error {
 	var errs []error
-	if err := runIP(nil, "netns", "del", netnsName(id)); err != nil && !strings.Contains(err.Error(), "No such file") {
+	if err := runIP(nil, "netns", "del", netnsPrefix+id); err != nil && !strings.Contains(err.Error(), "No such file") {
 		errs = append(errs, err)
 	}
 	// rmdir fails with EBUSY until the killed Firecracker's last task has

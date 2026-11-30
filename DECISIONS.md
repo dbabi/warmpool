@@ -46,13 +46,19 @@ its copies of the pipes.
 (30000 + slot), its own cgroup v2 (memory.max, pids.max) and its own network namespace, and
 Firecracker's built-in seccomp filters apply. The per-session uid comes from a slot
 allocator, so no two live microVMs share an identity. Releasing a free slot panics. The
-integration tests' Manager uses uids from 31000 and its own cgroup parent (`warmpool-test`),
-so tests run beside a warmpoold never share a uid with its microVMs. The state dir's `jail/`
-and `templates/` are 0700, root only: a jail holds a session's disk, and a template saved
-from a session holds its memory and disk. No microVM uid needs to walk them. The jailer
-enters `<id>/root` as root before it switches to the microVM's uid, and a jail reaches its
-template's vmstate and mem through hard links, whose inodes stay 0644. Startup also tightens
-these dirs if an older run made them 0711.
+integration tests' Manager uses uids from 31000, its own cgroup parent (`warmpool-test`) and
+its own netns prefix (`wptest-`, `Config.NetnsPrefix`). So tests run beside a warmpoold never
+share a uid with its microVMs, and a killed test's leftovers never look like the daemon's:
+`warmpool isolation` counts every `warmpool-*` netns and `warmpool/*` cgroup on the host as
+the daemon's. Test VMs leaked before this split keep a `warmpool/<id>` cgroup, and maybe a
+`warmpool-<id>` netns, that no cleanup removes any more. That state is one-time, so there is
+no migration code: reboot the Lima VM once after upgrading, or stop warmpoold and run
+`rmdir /sys/fs/cgroup/warmpool/*/` and `ip netns del` on each `warmpool-*`. The state dir's
+`jail/` and `templates/` are 0700, root only: a jail holds a session's disk, and a template
+saved from a session holds its memory and disk. No microVM uid needs to walk them. The
+jailer enters `<id>/root` as root before it switches to the microVM's uid, and a jail
+reaches its template's vmstate and mem through hard links, whose inodes stay 0644. Startup
+also tightens these dirs if an older run made them 0711.
 
 **Same guest IP in every session; one netns each.** The guest's network config is baked into
 the snapshot (`ip=` kernel argument), so every clone has 172.16.0.2 behind a tap0 at
