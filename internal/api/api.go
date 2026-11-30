@@ -3,7 +3,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,10 +43,12 @@ type TemplateLister func() any
 // the guest agent refuses to read a larger file.
 const MaxFile = 16 << 20
 
-// MaxJSON caps a JSON request body, so exec stdin can be up to 32 MiB as
-// text (24 MiB as stdin_b64). Base64 on the way to the agent makes it 4/3
-// larger, which still fits in agentproto.MaxMessage.
-const MaxJSON = 32 << 20
+// MaxJSON caps a JSON request body, so exec stdin can be up to 16 MiB as
+// text (12 MiB as stdin_b64). On the way to the agent stdin grows 4/3
+// (base64) and other strings at most 2x (U+2028 is escaped in 6 bytes), so
+// an accepted body fits in agentproto.MaxMessage. The guest's memory sets
+// the size (DECISIONS.md, "Guest memory").
+const MaxJSON = 16 << 20
 
 // Handler returns the API mux.
 func Handler(s Service, templates TemplateLister) http.Handler {
@@ -171,8 +175,10 @@ type execRequest struct {
 }
 
 // execResponse is service.ExecResult on the wire. encoding/json replaces
-// bytes that are not UTF-8 with U+FFFD, so for a stream that has any, the
-// exact bytes also go in stdout_b64 or stderr_b64 (base64).
+// bytes that are not UTF-8 with U+FFFD, so a stream that has any goes in
+// stdout_b64 or stderr_b64 (base64, exact bytes) instead, with "" as its
+// text. So does a stream that is smaller as base64: JSON escapes a control
+// byte as 6 (\u0000), and 8 MiB of NULs would be 48 MiB of response.
 type execResponse struct {
 	*service.ExecResult
 	StdoutB64 []byte `json:"stdout_b64,omitempty"`
@@ -180,14 +186,35 @@ type execResponse struct {
 }
 
 func newExecResponse(r *service.ExecResult) execResponse {
-	out := execResponse{ExecResult: r}
-	if !utf8.ValidString(r.Stdout) {
-		out.StdoutB64 = []byte(r.Stdout)
+	cp := *r
+	out := execResponse{ExecResult: &cp}
+	if useB64(cp.Stdout) {
+		out.StdoutB64, cp.Stdout = []byte(cp.Stdout), ""
 	}
-	if !utf8.ValidString(r.Stderr) {
-		out.StderrB64 = []byte(r.Stderr)
+	if useB64(cp.Stderr) {
+		out.StderrB64, cp.Stderr = []byte(cp.Stderr), ""
 	}
 	return out
+}
+
+// useB64 reports whether s must or should travel as base64: it is not
+// UTF-8, or as a JSON string (writeJSON's escaping) it is the larger.
+func useB64(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	n := 0
+	for _, c := range s {
+		switch {
+		case c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t':
+			n += 2
+		case c < 0x20 || c == '\u2028' || c == '\u2029':
+			n += 6
+		default:
+			n += utf8.RuneLen(c)
+		}
+	}
+	return n > base64.StdEncoding.EncodedLen(len(s))
 }
 
 // localOnly rejects requests whose Host is not a loopback name, so a web
@@ -209,24 +236,39 @@ func localOnly(h http.Handler) http.Handler {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxJSON))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil && !(allowEmpty && errors.Is(err, io.EOF)) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxJSON))
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			http.Error(w, fmt.Sprintf("request body larger than %d bytes", tooBig.Limit), http.StatusRequestEntityTooLarge)
 			return false
 		}
+		http.Error(w, "reading body: "+err.Error(), http.StatusBadRequest)
+		return false
+	}
+	// encoding/json would turn each byte that is not UTF-8 into U+FFFD:
+	// the data is lost, and it triples on the way to the agent.
+	if !utf8.Valid(body) {
+		http.Error(w, "request body is not UTF-8 (send such stdin as stdin_b64)", http.StatusBadRequest)
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !(allowEmpty && errors.Is(err, io.EOF)) {
 		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
 	return true
 }
 
+// writeJSON does not escape <, > and & (the API serves no HTML), so output
+// such as `a && b` keeps its size; useB64 relies on that.
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
 }
 
 func writeErr(w http.ResponseWriter, err error) {
@@ -242,6 +284,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout
+	case errors.Is(err, context.Canceled):
+		code = 499 // the client went away (nginx's code); nobody reads it
 	}
 	if code == http.StatusInternalServerError {
 		log.Printf("api: %v", err)

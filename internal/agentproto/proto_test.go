@@ -58,6 +58,76 @@ func TestWriteTooLarge(t *testing.T) {
 	}
 }
 
+func TestResponseRoundTrip(t *testing.T) {
+	// writeResponse streams the byte fields; the result must decode to the
+	// same Response, whichever fields are set.
+	big := bytes.Repeat([]byte{0, 0xff, 'x', '"'}, 100<<10)
+	for _, in := range []Response{
+		{},
+		{ExitCode: 3, Stdout: []byte("out"), Stderr: []byte{0xff, '\n'}, Truncated: true, TimedOut: true},
+		{Data: big},
+		{Error: `nope <&> "x"`, ExitCode: -1, Stderr: big},
+		{Stdout: big, Stderr: []byte{}, Data: []byte("d")},
+	} {
+		var buf bytes.Buffer
+		if err := Write(&buf, &in); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Count(buf.Bytes(), []byte("\n")) != 1 {
+			t.Fatalf("want one line, got %.100q", buf.String())
+		}
+		var out Response
+		if err := Read(&buf, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Error != in.Error || out.ExitCode != in.ExitCode || out.Truncated != in.Truncated || out.TimedOut != in.TimedOut ||
+			!bytes.Equal(out.Stdout, in.Stdout) || !bytes.Equal(out.Stderr, in.Stderr) || !bytes.Equal(out.Data, in.Data) {
+			t.Fatalf("round trip of %.100v gave %.100v", in, out)
+		}
+	}
+}
+
+func TestWriteResponseTooLarge(t *testing.T) {
+	var buf bytes.Buffer
+	err := Write(&buf, &Response{Stdout: make([]byte, MaxMessage/4*3)})
+	if !errors.Is(err, ErrTooLarge) || buf.Len() != 0 {
+		t.Fatalf("want ErrTooLarge and nothing written, got %v and %d bytes", err, buf.Len())
+	}
+}
+
+func TestWriteKeepsHTML(t *testing.T) {
+	// The API's size arithmetic (api.MaxJSON) assumes <, > and & stay one
+	// byte each.
+	var buf bytes.Buffer
+	if err := Write(&buf, &Request{Op: OpExec, Argv: []string{"<&>"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"<&>"`) {
+		t.Fatalf("escaped: %s", buf.String())
+	}
+}
+
+func TestCallRejectsOversizedReply(t *testing.T) {
+	for _, resp := range []Response{
+		{Stdout: make([]byte, MaxOutput+1)},
+		{Stderr: make([]byte, MaxOutput+1)},
+		{Data: make([]byte, MaxFile+1)},
+	} {
+		c, s := net.Pipe()
+		go func() {
+			defer s.Close()
+			var req Request
+			if Read(s, &req) == nil {
+				_ = Write(s, &resp)
+			}
+		}()
+		if _, err := Call(c, &Request{Op: OpGet}); err == nil || !strings.Contains(err.Error(), "MaxOutput or MaxFile") {
+			t.Fatalf("want a limits error, got %v", err)
+		}
+		c.Close()
+	}
+}
+
 func TestMaxFileFits(t *testing.T) {
 	// A full-size put request or get response, base64 and all, fits in one
 	// message.

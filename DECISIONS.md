@@ -98,11 +98,17 @@ socket.
 
 **Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
 use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
-request can send `stdin_b64` instead of `stdin`, and a response adds `stdout_b64` or
-`stderr_b64` (base64, exact bytes) for a stream that is not valid UTF-8. The Go client uses
-them. A JSON request body may be 32 MiB (`api.MaxJSON`), separate from the 16 MiB file cap:
-that is 32 MiB of text stdin or 24 MiB as `stdin_b64`, and base64 on the way to the agent
-(4/3) still fits its 48 MiB message limit.
+request can send `stdin_b64` instead of `stdin`, and a request body that is not UTF-8 gets a
+400 instead of silent corruption. A response sends a stream as `stdout_b64` or `stderr_b64`
+(base64, exact bytes), with `""` as its text, when the stream is not UTF-8 or when base64 is
+smaller than its JSON text: JSON spends 6 bytes on a control byte (`\u0000`), so 8 MiB of
+NULs would be a 48 MiB string. No stream is sent twice; the Go client reads either form.
+Neither the API nor the agent protocol escapes `<`, `>` and `&` (nothing here reaches a
+browser). A JSON request body may be 16 MiB (`api.MaxJSON`, set by "Guest memory" below):
+16 MiB of text stdin or 12 MiB as `stdin_b64`. On the way to the agent, stdin grows 4/3
+(base64) and other strings at most 2x (U+2028 and U+2029 are always escaped, in 6 bytes), so
+any accepted body fits the agent's 48 MiB message limit; `TestMaxJSONFitsAgentMessage` checks
+the worst cases.
 
 **Host-side tools shell out to `ip` and `cp`.** Netns and tap setup runs `ip -batch` (two
 execs per VM), and reflink uses `cp --reflink=always`. This avoids a netlink dependency for
@@ -136,3 +142,53 @@ guests run. It hit this VM three times and other workflows' nested VMs too
 virtual-EL2 emulation rejects (BTYPE from BTI is the leading suspect). Experiment: boot guests
 with `arm64.nobti arm64.nopauth` and compare crash-free time under the same stress
 (`scripts/hvf-stress.sh`).
+
+## 2026-11-30
+
+**Guest memory: at most two agent calls per session.** The agent is the guest's PID 1, and
+the kernel never OOM-kills PID 1. If the agent alone fills memory, the kernel panics, the VM
+resets (`panic=1`), and every later call on the session fails. So the limits come from what one
+call costs the agent:
+- A request costs its whole JSON line plus the decoded payload, and `bufio.ReadBytes` peaks at
+  twice the line. The largest line an accepted call makes is about 23 MiB: 16 MiB of file data
+  or stdin is 21.3 MiB as base64, plus at most 2 MiB of argv, env or path that escaping can
+  double. So a 16 MiB put costs about 2 x 21.3 = 43 MiB live.
+- Replies stream their byte fields as base64 (`agentproto.writeResponse`). So a 16 MiB get
+  costs its data plus `io.ReadAll`'s copy, 2 x 16 = 32 MiB. An exec costs its stdin and its
+  output buffers, at most 2 x 8 MiB (bytes.Buffer can hold up to twice that).
+- Measured, peak RSS above an idle agent (the agent code in a child process on macOS, same Go
+  version; `WARMPOOL_MEMPROBE=1 go test -run '^TestMemProbe$' -v ./internal/agent`): a 16 MiB
+  put +44 to 60 MiB, an exec with 16 MiB of stdin +44 to 60, a 16 MiB get +36, 8+8 MiB of exec
+  output +30. Before replies streamed, json.Marshal's copies made that get +101 and that output
+  +105, and an exec with 32 MiB of stdin cost +120.
+
+So a call costs up to about 60 MiB, and each session runs at most two agent calls at once
+(`service.CallSlots`): 2 x 60 = 120 MiB, measured +101 to 119 for two 16 MiB calls at once.
+That is about half of the default 256 MiB guest. The other half is for the kernel, page cache,
+tmpfs and the user's processes, which the OOM killer can kill. Further calls wait for a slot
+until their request's context ends or the session is destroyed. To keep every call within that
+cost, JSON bodies are capped at 16 MiB (was 32), and an exec's argv, env and dir at 2 MiB
+together (`service.MaxArgs`). 2 MiB is also all that the guest's execve takes: a quarter of the
+8 MiB stack limit. The price: a third call on a session waits, and two long foreground execs
+hold both slots, so long jobs belong in the background (`cmd &`). Weighing calls by bytes
+instead would gain little, because any exec may return 16 MiB. The numbers assume `-mem 256`;
+smaller guests need smaller caps.
+
+**The agent caps its heap at half the guest's RAM** (`debug.SetMemoryLimit`, sized from
+sysinfo). GOGC alone lets the heap reach twice what was live at the last GC, so garbage from
+one burst stacks on the next. Four back-to-back rounds of two 16 MiB calls reached +163 to 184
+MiB without a limit, and +120 to 125 MiB with a 118 MiB limit (close to half of a 256 MiB
+guest). The limit is soft: if more than that is really live, the cost is GC time, not a crash.
+The wire format is unchanged, so existing templates keep working. Their agent runs inside the
+snapshot, though, so it gets these savings only from a rebuilt image and new templates.
+
+**Agent calls end with their context, and say so.** The vsock handshake used only ctx's
+deadline. A cancel (Destroy, or a client that left) did not reach a guest that never answers
+the CONNECT, such as one whose uffd handler stopped, so Destroy waited out the op's whole
+deadline (10 min for an exec). Now a cancel interrupts the handshake too. A call that ctx cut
+short returns ctx's error (`context.DeadlineExceeded` or `context.Canceled`). That includes the
+case where the conn deadline, which is ctx's, fires just before ctx's own timer. The API maps a
+timeout to 504. It maps a client that went away to 499 (nginx's code), and does not log it as
+an internal error. The host also treats a reply over `MaxOutput` or `MaxFile` as a protocol
+error. So what the host copies and re-encodes for the API is bounded by those caps, not by what
+the guest sends.

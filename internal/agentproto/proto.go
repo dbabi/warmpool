@@ -8,6 +8,7 @@ package agentproto
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,45 +81,88 @@ type Response struct {
 // ErrTooLarge is returned when a message exceeds MaxMessage.
 var ErrTooLarge = errors.New("agentproto: message too large")
 
-// Write encodes v as one line.
+// Write encodes v as one line. It does not escape <, > and & (nothing here
+// reaches a browser): escaped, each would take 6 bytes, and an exec request
+// could outgrow the API body it came from (see api.MaxJSON).
 func Write(w io.Writer, v any) error {
-	b, err := json.Marshal(v)
+	if r, ok := v.(*Response); ok {
+		return writeResponse(w, r)
+	}
+	enc := json.NewEncoder(maxWriter{w})
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+// maxWriter refuses a write over MaxMessage. Encoder.Encode writes the
+// whole line in one call, so nothing is sent when the line is too large.
+type maxWriter struct{ w io.Writer }
+
+func (m maxWriter) Write(p []byte) (int, error) {
+	if len(p) > MaxMessage {
+		return 0, ErrTooLarge
+	}
+	return m.w.Write(p)
+}
+
+// writeResponse streams the byte fields as base64 rather than building the
+// line in memory. The agent is PID 1 of a small guest, and encoding/json's
+// copies (a base64 temporary, a growing buffer, then the line) cost several
+// times a 16 MiB get or 8+8 MiB of exec output there.
+func writeResponse(w io.Writer, r *Response) error {
+	rest := *r
+	rest.Stdout, rest.Stderr, rest.Data = nil, nil, nil
+	head, err := json.Marshal(&rest) // {"exit_code":...}
 	if err != nil {
 		return err
 	}
-	if len(b)+1 > MaxMessage {
+	fields := []struct {
+		name string
+		b    []byte
+	}{{"stdout", r.Stdout}, {"stderr", r.Stderr}, {"data", r.Data}}
+	n := len(head) + 1
+	for _, f := range fields {
+		if len(f.b) > 0 {
+			n += len(`"":"",`) + len(f.name) + base64.StdEncoding.EncodedLen(len(f.b))
+		}
+	}
+	if n > MaxMessage {
 		return ErrTooLarge
 	}
-	b = append(b, '\n')
-	_, err = w.Write(b)
-	return err
+	bw := bufio.NewWriterSize(w, 64<<10)
+	_ = bw.WriteByte('{')
+	for _, f := range fields {
+		if len(f.b) == 0 {
+			continue // omitempty, as in Response
+		}
+		_, _ = bw.WriteString(`"` + f.name + `":"`)
+		enc := base64.NewEncoder(base64.StdEncoding, bw)
+		_, _ = enc.Write(f.b)
+		_ = enc.Close()
+		_, _ = bw.WriteString(`",`)
+	}
+	_, _ = bw.Write(head[1:])
+	_ = bw.WriteByte('\n')
+	return bw.Flush() // bufio errors are sticky: Flush reports the first
 }
 
-// Read decodes one line into v. It never buffers past MaxMessage.
+// Read decodes one line into v. It never buffers past MaxMessage, and
+// ReadBytes's copy into a right-sized slice peaks at 2x the line.
 func Read(r io.Reader, v any) error {
-	br := bufio.NewReaderSize(io.LimitReader(r, MaxMessage+1), 64<<10)
-	var line []byte
-	for {
-		chunk, err := br.ReadSlice('\n')
-		line = append(line, chunk...)
-		if len(line) > MaxMessage {
-			return ErrTooLarge
-		}
-		if err == nil {
-			break
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(err, io.EOF) && len(line) > 0 {
-			return fmt.Errorf("agentproto: truncated message: %w", io.ErrUnexpectedEOF)
-		}
+	line, err := bufio.NewReaderSize(io.LimitReader(r, MaxMessage+1), 64<<10).ReadBytes('\n')
+	switch {
+	case len(line) > MaxMessage:
+		return ErrTooLarge
+	case errors.Is(err, io.EOF) && len(line) > 0:
+		return fmt.Errorf("agentproto: truncated message: %w", io.ErrUnexpectedEOF)
+	case err != nil:
 		return err
 	}
 	return json.Unmarshal(line, v)
 }
 
-// Call sends req over rw and reads the response.
+// Call sends req over rw and reads the response. A response over the
+// agent's limits is an error: the guest is not trusted, and the host's
+// copies of a reply grow with its size.
 func Call(rw io.ReadWriter, req *Request) (*Response, error) {
 	if err := Write(rw, req); err != nil {
 		return nil, fmt.Errorf("send %s: %w", req.Op, err)
@@ -126,6 +170,9 @@ func Call(rw io.ReadWriter, req *Request) (*Response, error) {
 	var resp Response
 	if err := Read(rw, &resp); err != nil {
 		return nil, fmt.Errorf("recv %s: %w", req.Op, err)
+	}
+	if len(resp.Stdout) > MaxOutput || len(resp.Stderr) > MaxOutput || len(resp.Data) > MaxFile {
+		return nil, fmt.Errorf("recv %s: agentproto: reply over MaxOutput or MaxFile", req.Op)
 	}
 	if resp.Error != "" {
 		return &resp, &RemoteError{Op: req.Op, Msg: resp.Error}

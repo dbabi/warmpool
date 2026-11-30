@@ -1,14 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +30,7 @@ type fakeSvc struct {
 	files    map[string][]byte
 	lastMode service.Mode
 	lastPut  uint32
+	lastExec service.ExecRequest
 }
 
 func newFakeSvc() *fakeSvc {
@@ -67,6 +72,9 @@ func (f *fakeSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*se
 	if len(r.Argv) == 0 {
 		return nil, service.ErrBadRequest
 	}
+	f.mu.Lock()
+	f.lastExec = r
+	f.mu.Unlock()
 	return &service.ExecResult{ExitCode: 7, Stdout: strings.Join(r.Argv, " ") + r.Stdin, Stderr: r.Stdin}, nil
 }
 func (f *fakeSvc) PutFile(_ context.Context, id, p string, d []byte, mode uint32) error {
@@ -162,6 +170,7 @@ func TestAPIErrors(t *testing.T) {
 		{"PUT", "/v1/sessions/s1/files?path=/x&mode=999", ``, 400},
 		{"PATCH", "/v1/sessions", ``, 405},
 		{"POST", "/v1/sessions/s1/exec", `{"argv":["x"],"stdin":"a","stdin_b64":"YQ=="}`, 400},
+		{"POST", "/v1/sessions/s1/exec", "{\"argv\":[\"x\"],\"stdin\":\"\xff\"}", 400}, // not UTF-8
 		{"POST", "/v1/sessions/s1/snapshot", `{"template":"Bad"}`, 400},
 		{"POST", "/v1/sessions/s1/snapshot", `{"template":""}`, 400},
 		{"POST", "/v1/sessions/s1/snapshot", `{"template":"../x"}`, 400},
@@ -213,10 +222,9 @@ func TestExecBodyLimit(t *testing.T) {
 	f := newFakeSvc()
 	f.sessions["s1"] = &service.Session{ID: "s1"}
 	h := Handler(f, func() any { return nil })
-	// Exec stdin is bounded by MaxJSON, not by the smaller MaxFile.
 	body := func(n int) string { return `{"argv":["cat"],"stdin":"` + strings.Repeat("a", n) + `"}` }
-	if rec := do(t, h, "POST", "/v1/sessions/s1/exec", body(MaxFile+1)); rec.Code != http.StatusOK {
-		t.Fatalf("stdin over MaxFile: %d %.200s", rec.Code, rec.Body)
+	if rec := do(t, h, "POST", "/v1/sessions/s1/exec", body(MaxJSON-100)); rec.Code != http.StatusOK {
+		t.Fatalf("body under MaxJSON: %d %.200s", rec.Code, rec.Body)
 	}
 	rec := do(t, h, "POST", "/v1/sessions/s1/exec", body(MaxJSON))
 	if rec.Code != http.StatusRequestEntityTooLarge {
@@ -224,12 +232,38 @@ func TestExecBodyLimit(t *testing.T) {
 	}
 }
 
+// counter counts the bytes written to it.
+type counter int
+
+func (c *counter) Write(p []byte) (int, error) { *c += counter(len(p)); return len(p), nil }
+
 func TestMaxJSONFitsAgentMessage(t *testing.T) {
-	// An exec body of MaxJSON that is all stdin still fits one agent
-	// message once stdin is base64.
-	req := &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"cat"}, Stdin: make([]byte, MaxJSON)}
-	if err := agentproto.Write(io.Discard, req); err != nil {
-		t.Fatal(err)
+	// Any exec body the API accepts makes an agent message that fits
+	// agentproto.MaxMessage: stdin grows 4/3 (base64), other strings at
+	// most 2x (U+2028 is escaped in 6 bytes; <, > and & stay 1).
+	f := newFakeSvc()
+	f.sessions["s1"] = &service.Session{ID: "s1"}
+	h := Handler(f, func() any { return nil })
+	fill := func(prefix, s, suffix string) string {
+		return prefix + strings.Repeat(s, (MaxJSON-len(prefix)-len(suffix))/len(s)) + suffix
+	}
+	for name, body := range map[string]string{
+		"stdin":     fill(`{"argv":["cat"],"stdin":"`, "a", `"}`),
+		"stdin_b64": fill(`{"argv":["cat"],"stdin_b64":"`, "YWFh", `"}`),
+		"argv":      fill(`{"argv":["`, "\u2028", `"]}`),
+		"env":       fill(`{"argv":["x"],"env":["`, `<&>`, `"]}`),
+		"dir":       fill(`{"argv":["x"],"dir":"`, "\u2029", `"}`),
+	} {
+		if rec := do(t, h, "POST", "/v1/sessions/s1/exec", body); rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %.200s", name, rec.Code, rec.Body)
+		}
+		r := f.lastExec // as service.Exec sends it
+		var n counter
+		req := &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv, Env: r.Env, Dir: r.Dir, Stdin: []byte(r.Stdin),
+			TimeoutMS: int(service.MaxExecTimeout / time.Millisecond)}
+		if err := agentproto.Write(&n, req); err != nil || n > 2*MaxJSON+100 {
+			t.Fatalf("%s: %d-byte agent message for a %d-byte body: %v", name, n, len(body), err)
+		}
 	}
 }
 
@@ -256,15 +290,45 @@ func TestWriteErrCodes(t *testing.T) {
 		code int
 	}{
 		{errors.Join(errors.New("x"), context.DeadlineExceeded), 504},
+		{fmt.Errorf("session busy: %w", context.Canceled), 499},
 		{fmt.Errorf("restore: %w", vm.ErrNoSlots), 503},
 		{fmt.Errorf("obtain: %w", pool.ErrClosed), 503},
 		{errors.New("other"), 500},
 	} {
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
 		rec := httptest.NewRecorder()
 		writeErr(rec, c.err)
+		log.SetOutput(os.Stderr)
 		if rec.Code != c.code {
 			t.Errorf("%v: got %d want %d", c.err, rec.Code, c.code)
 		}
+		// Only internal errors are logged; a client that left is not one.
+		if (logged.Len() > 0) != (c.code == 500) {
+			t.Errorf("%v: logged %q", c.err, logged.String())
+		}
+	}
+}
+
+func TestUseB64(t *testing.T) {
+	// useB64 must match writeJSON's escaping: base64 exactly when it is
+	// the smaller of the two.
+	for _, s := range []string{
+		"", "hello\n", "h\u00e9 \u2603", "\x1b[31mred\x1b[0m\n", "a && b <c>", "tab\tsep\r\n", `"q" \ `,
+		strings.Repeat("\x00", 8), strings.Repeat("\x00a", 4), strings.Repeat("\x01ab", 3), strings.Repeat("\"", 9),
+		strings.Repeat("\u2028", 4), "x\u2029y",
+	} {
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(s)
+		text := b.Len() - len(`""`+"\n")
+		if want := text > base64.StdEncoding.EncodedLen(len(s)); useB64(s) != want {
+			t.Errorf("%q: useB64 %v, but JSON text is %d bytes and base64 %d", s, !want, text, base64.StdEncoding.EncodedLen(len(s)))
+		}
+	}
+	if !useB64("ok\xff") {
+		t.Error("bytes that are not UTF-8 must go as base64")
 	}
 }
 
@@ -287,14 +351,21 @@ func TestExecBinaryIO(t *testing.T) {
 	if string(res.StdoutB64) != "cat"+raw || string(res.StderrB64) != raw {
 		t.Fatalf("b64 fields: %q %q", res.StdoutB64, res.StderrB64)
 	}
-	// The string fields still carry the text, with U+FFFD for bad bytes.
-	if res.Stderr != "\ufffd\ufffdA\ufffd" {
-		t.Fatalf("stderr: %q", res.Stderr)
+	// A stream goes once: as base64, its text field is empty.
+	if res.Stdout != "" || res.Stderr != "" {
+		t.Fatalf("text fields of base64 streams: %q %q", res.Stdout, res.Stderr)
 	}
-	// Valid UTF-8 output gets no _b64 fields.
-	rec = do(t, h, "POST", "/v1/sessions/s1/exec", `{"argv":["echo"],"stdin":"h\u00e9"}`)
-	if rec.Code != 200 || strings.Contains(rec.Body.String(), "_b64") || !strings.Contains(rec.Body.String(), `"stderr":"hé"`) {
+	// Valid UTF-8 output gets no _b64 fields, and <, > and & stay as is.
+	rec = do(t, h, "POST", "/v1/sessions/s1/exec", `{"argv":["echo"],"stdin":"h\u00e9 <&>"}`)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "_b64") || !strings.Contains(rec.Body.String(), "\"stderr\":\"hé <&>\"") {
 		t.Fatalf("text exec: %d %s", rec.Code, rec.Body)
+	}
+	// Base64 also carries output that is smaller that way (a NUL is 6
+	// bytes as JSON text).
+	rec = do(t, h, "POST", "/v1/sessions/s1/exec", `{"argv":["x"],"stdin":"\u0000\u0000\u0000\u0000"}`)
+	res.StderrB64 = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || string(res.StderrB64) != "\x00\x00\x00\x00" || res.Stderr != "" {
+		t.Fatalf("NUL output: %d %s %v", rec.Code, rec.Body, err)
 	}
 }
 
