@@ -25,12 +25,22 @@ hybrid vsock costs far less than the restore itself.
 
 **Single reaper as PID 1.** A PID 1 must reap orphans with wait4(-1). That steals exit
 statuses from os/exec, so the agent starts children with os.StartProcess and claims statuses
-through one Reaper (`internal/agent/reaper.go`). Statuses that arrive before tracking are
-kept; a lock stops Prune from dropping them in that window.
+through one Reaper (`internal/agent/reaper.go`). One lock is held across fork and tracking in
+Start, and across wait4 and recording in the reap loop. So a child is tracked before its
+status can be recorded, even if it exits at once, and a pid freed by wait4 is settled before
+a new child can reuse it. An untracked status is an orphan's and is dropped at once; there is
+no Prune and no ticker. Keeping it would hand it to a new child that reuses the pid.
 
 **Exec waits a short grace period for pipe EOF.** `sh -c 'cmd &'` leaves a background child
 holding stdout open. Exec returns 200 ms after the main process exits even if the pipes are
-still open, instead of hanging.
+still open, instead of hanging. The same grace covers the stdin write, as os/exec's WaitDelay
+does, so a background job that starts reading stdin in time gets all of it. Then exec closes
+its end of stdin: a job that holds stdin and never reads would otherwise pin the writer
+goroutine and the request (with all of Stdin) for as long as it lives. Output that arrives
+after the grace is drained to EOF and discarded, not cut off, because closing the read ends
+would kill a job that writes later with SIGPIPE. So each such job keeps 2 agent fds (the
+stdout and stderr read ends) and 3 goroutines (two readers and their waiter) until it closes
+its copies of the pipes.
 
 **Every microVM runs under the jailer.** Each microVM gets its own chroot, its own uid/gid
 (30000 + slot), its own cgroup v2 (memory.max, pids.max) and its own network namespace, and

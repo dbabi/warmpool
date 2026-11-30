@@ -58,6 +58,17 @@ func TestWriteTooLarge(t *testing.T) {
 	}
 }
 
+func TestMaxFileFits(t *testing.T) {
+	// A full-size put request or get response, base64 and all, fits in one
+	// message.
+	data := bytes.Repeat([]byte{0xff}, MaxFile)
+	for _, v := range []any{&Request{Op: OpPut, Path: "/x", Data: data, Mode: 0o644}, &Response{Data: data}} {
+		if err := Write(io.Discard, v); err != nil {
+			t.Fatalf("%T: %v", v, err)
+		}
+	}
+}
+
 func TestReadTruncated(t *testing.T) {
 	var out Request
 	if err := Read(strings.NewReader(`{"op":"ping"`), &out); !errors.Is(err, io.ErrUnexpectedEOF) {

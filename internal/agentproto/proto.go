@@ -24,6 +24,10 @@ const MaxMessage = 48 << 20
 // MaxOutput caps captured stdout and stderr per stream.
 const MaxOutput = 8 << 20
 
+// MaxFile caps the data of one put or get. Base64 makes it 4/3 larger on
+// the wire, which still fits in MaxMessage.
+const MaxFile = 16 << 20
+
 // Op names a request type.
 type Op string
 

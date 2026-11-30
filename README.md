@@ -21,7 +21,7 @@ API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopbac
 |---|---|---|
 | POST | `/v1/sessions` | `{"template":"base","mode":""\|"restore"\|"cold"}` → session (source `warm`/`restore`/`cold`, timed phases) |
 | POST | `/v1/sessions/{id}/exec` | `{"argv":[...],"stdin":"","env":[],"timeout_ms":0}` → exit code, stdout, stderr |
-| PUT / GET | `/v1/sessions/{id}/files?path=/abs/path` | raw body, up to 32 MiB |
+| PUT / GET | `/v1/sessions/{id}/files?path=/abs/path` | raw body, up to 16 MiB |
 | POST | `/v1/sessions/{id}/snapshot` | `{"template":"name"}`: saves the running session as a new template |
 | DELETE | `/v1/sessions/{id}` | destroy |
 | GET | `/v1/sessions`, `/v1/templates`, `/v1/stats`, `/healthz` | |
