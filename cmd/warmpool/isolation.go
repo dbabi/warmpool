@@ -124,8 +124,10 @@ func isolation(args []string) error {
 		}
 		return c.Sh(ctx, s.ID, fmt.Sprintf(
 			"echo %[1]s > /dev/shm/secret; echo %[1]s > /tmp/secret; "+
-				// a process whose argv carries the token
-				"cp /bin/busybox /tmp/marker-%[1]s; setsid /tmp/marker-%[1]s sleep 600 </dev/null >/dev/null 2>&1 & "+
+				// a process whose argv carries the token (a script whose sh stays in ps; a
+				// renamed busybox would look for an applet of that name)
+				"printf '#!/bin/sh\\nsleep 600\\n' > /tmp/marker-%[1]s; chmod +x /tmp/marker-%[1]s; "+
+				"setsid sh /tmp/marker-%[1]s </dev/null >/dev/null 2>&1 & "+
 				// a TCP listener on the guest IP that answers with the token
 				"setsid sh -c 'while true; do echo %[1]s | nc -l -p 8080; done' </dev/null >/dev/null 2>&1 & "+
 				"sleep 0.3; echo planted", tokens[i]))
@@ -161,7 +163,8 @@ func isolation(args []string) error {
 
 	// 4. Processes: ps shows only this session's marker.
 	psOuts, err := each(func(i int, s *service.Session) (string, error) {
-		o, err := c.Sh(ctx, s.ID, "ps -o args | grep -o 'marker-[0-9a-f]*' | sort -u")
+		// 16 hex digits, so the grep does not match its own argv.
+		o, err := c.Sh(ctx, s.ID, "ps -o args | grep -o 'marker-[0-9a-f]\\{16\\}' | sort -u")
 		return strings.TrimSpace(o), err
 	})
 	if err != nil {

@@ -1,3 +1,1 @@
-2026/11/29 21:02:49.941442 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
-2026/11/29 21:03:35.738189 api: recv exec: read unix @->/v.sock: i/o timeout
-2026/11/29 21:03:36.408961 api: recv exec: read unix @->/v.sock: i/o timeout
+2026/11/29 21:06:28.024394 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)

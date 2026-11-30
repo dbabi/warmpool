@@ -20,12 +20,18 @@ for try in 1 2 3; do
 		setsid nohup bin/linux/warmpoold -pool 4 -max-sessions '"$((n + 2))"' > /tmp/warmpool-daemon.log 2>&1 < /dev/null &
 		for i in $(seq 600); do curl -sf --unix-socket /run/warmpool/warmpool.sock http://localhost/v1/stats | grep -q "\"ready\":4" && break; sleep 0.2; done
 		hostip=$(ip -4 -o addr show scope global | awk "{print \$4}" | cut -d/ -f1 | head -1)
+		rm -f '"$abs"'.txt
 		rc=0
 		bin/linux/warmpool isolation -n '"$n"' -host-ip "$hostip" -out '"$abs"' || rc=$?
 		cp /tmp/warmpool-daemon.log '"$abs"'.daemon.log
 		pkill -TERM -x warmpoold || true
 		exit $rc'; then
 		exit 0
+	fi
+	# The check ran to the end and reported a failure: that is a result,
+	# not a crash, so do not retry.
+	if grep -q '^overall:' "$abs.txt" 2>/dev/null; then
+		exit 1
 	fi
 	echo "isolation run failed (try $try)" >&2
 done
