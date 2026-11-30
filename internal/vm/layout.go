@@ -100,6 +100,10 @@ func (c *Config) bootArgs() string {
 	return args
 }
 
+// WarmupCommands are what a fresh session typically runs first. They are
+// used to record a template's working set and to prewarm pool VMs.
+var WarmupCommands = [][]string{{"true"}, {"sh", "-c", "echo; ls / >/dev/null; cat /etc/hostname"}}
+
 func netnsName(id string) string { return "warmpool-" + id }
 
 var idRe = regexp.MustCompile(`^[a-z0-9-]{1,48}$`)

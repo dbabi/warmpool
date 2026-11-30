@@ -19,6 +19,9 @@ type Machine interface {
 	ID() string
 	Resume(ctx context.Context) error
 	Init(ctx context.Context) error
+	// Warm optionally prepares a paused pool VM before it is claimed
+	// (and leaves it paused). It may be a no-op.
+	Warm(ctx context.Context) error
 	Call(ctx context.Context, req *agentproto.Request) (*agentproto.Response, error)
 	Snapshot(ctx context.Context, template string) error
 	Destroy() error
@@ -124,7 +127,15 @@ type poolFactory struct {
 }
 
 func (f poolFactory) Create(ctx context.Context) (Machine, error) {
-	return f.l.Restore(ctx, f.template, true)
+	m, err := f.l.Restore(ctx, f.template, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.Warm(ctx); err != nil {
+		_ = m.Destroy()
+		return nil, fmt.Errorf("warm: %w", err)
+	}
+	return m, nil
 }
 func (f poolFactory) Destroy(m Machine) { _ = m.Destroy() }
 

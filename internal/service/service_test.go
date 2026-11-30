@@ -16,6 +16,7 @@ type fakeMachine struct {
 	id        string
 	paused    bool
 	inited    bool
+	warmed    bool
 	destroyed atomic.Bool
 	files     map[string][]byte
 	mu        sync.Mutex
@@ -26,6 +27,16 @@ type fakeMachine struct {
 func (m *fakeMachine) ID() string { return m.id }
 func (m *fakeMachine) Resume(context.Context) error {
 	m.paused = false
+	return nil
+}
+func (m *fakeMachine) Warm(context.Context) error {
+	if !m.paused {
+		return errors.New("warm on a running machine")
+	}
+	m.warmed = true
+	if m.l.failWarm {
+		return errors.New("warm failed")
+	}
 	return nil
 }
 func (m *fakeMachine) Init(context.Context) error {
@@ -87,6 +98,7 @@ type fakeLauncher struct {
 	restores  atomic.Int32
 	boots     atomic.Int32
 	failInit  bool
+	failWarm  bool
 	delay     time.Duration
 }
 
@@ -291,5 +303,34 @@ func TestCloseCleansEverything(t *testing.T) {
 	}
 	if _, err := s.Create(ctx, "", ModeAuto); !errors.Is(err, ErrShuttingDown) {
 		t.Fatal(err)
+	}
+}
+
+func TestPoolItemsAreWarmed(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1})
+	defer s.Close()
+	_ = s.WaitPool(context.Background())
+	sess, err := s.Create(context.Background(), "", ModeAuto)
+	if err != nil || sess.Source != SourceWarm || !sess.m.(*fakeMachine).warmed {
+		t.Fatalf("pool item not warmed: %+v %v", sess, err)
+	}
+	r, err := s.Create(context.Background(), "", ModeRestore)
+	if err != nil || r.m.(*fakeMachine).warmed {
+		t.Fatalf("on-demand restore must not be warmed: %v", err)
+	}
+}
+
+func TestWarmFailureDestroysPoolItem(t *testing.T) {
+	l := newLauncher()
+	l.failWarm = true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1})
+	time.Sleep(50 * time.Millisecond)
+	if st := s.PoolStats(); st.Failed == 0 || st.Ready != 0 {
+		t.Fatalf("%+v", st)
+	}
+	s.Close()
+	if n := l.live.Load(); n != 0 {
+		t.Fatalf("%d leaked", n)
 	}
 }

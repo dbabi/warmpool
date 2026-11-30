@@ -41,6 +41,7 @@ func main() {
 		prefetch = flag.Bool("prefetch", false, "uffd: prefetch the template's recorded working set")
 		tmpl     = flag.String("template", "base", "default template (built from a cold boot if missing)")
 		bootArgs = flag.String("boot-args", "", "extra guest kernel arguments for cold boots and new templates")
+		prewarm  = flag.Bool("prewarm", false, "pool: resume each restored VM, run the warm-up commands, pause again")
 		record   = flag.Bool("record-ws", false, "re-record the default template's working set at startup")
 	)
 	flag.Parse()
@@ -60,7 +61,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch}
+	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm}
 	if !l.HasTemplate(*tmpl) {
 		log.Printf("building template %q from a cold boot", *tmpl)
 		if err := buildTemplate(m, *tmpl); err != nil {
@@ -150,7 +151,7 @@ func recordWorkingSet(ctx context.Context, m *vm.Manager, name string) error {
 	if err := mc.Init(ctx); err != nil {
 		return err
 	}
-	for _, argv := range [][]string{{"true"}, {"sh", "-c", "echo; ls / >/dev/null; cat /etc/hostname"}} {
+	for _, argv := range vm.WarmupCommands {
 		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv}); err != nil {
 			return fmt.Errorf("record exec: %w", err)
 		}

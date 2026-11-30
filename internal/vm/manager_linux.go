@@ -449,6 +449,28 @@ func (mc *Machine) Resume(ctx context.Context) error {
 	return err
 }
 
+// Prewarm resumes a paused microVM, runs argvs, and pauses it again. Pages
+// a restored guest touches are mapped into its stage-2 page tables lazily,
+// one KVM exit per page even when uffd has already placed the page in
+// memory; doing that work before a VM is claimed takes it off the claim
+// path. The vCPUs stop again before the VM waits in the pool.
+func (mc *Machine) Prewarm(ctx context.Context, argvs [][]string) error {
+	t := time.Now()
+	if err := mc.api.Resume(ctx); err != nil {
+		return err
+	}
+	for _, argv := range argvs {
+		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv}); err != nil {
+			return fmt.Errorf("prewarm exec %v: %w", argv, err)
+		}
+	}
+	if err := mc.api.Pause(ctx); err != nil {
+		return err
+	}
+	mc.phase("prewarm", t)
+	return nil
+}
+
 // Init gives the guest the current time and fresh entropy. Every clone of a
 // snapshot wakes with the snapshot's clock and RNG state, so this runs
 // before a session is handed out.
