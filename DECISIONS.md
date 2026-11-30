@@ -385,3 +385,17 @@ nothing but the kernel's zero page. With these flags the isolation check passes 
 checks with 8 sessions (`results/isolation/2026-11-30-n8-file-running.txt`). MemAvailable
 is a noisy measure for small pools (warm-best at pool 4 dropped it by 85 and by 17 MiB in
 two runs), while PSS and anonymous memory agree across runs to 0.2 MiB.
+
+**Each template can have its own warm pool (#8, step 1).** `-pools name=n,name=n` gives
+other templates a warm pool each. `-pool` stays the size of `-template`'s pool, so with no
+`-pools` warmpoold runs exactly as before. An auto-mode create claims from its own
+template's pool; a template with no pool restores on demand, as before. A `-pools`
+template must exist at startup, because only a client snapshot makes one: warmpoold does
+not build it. The same startup checks apply to it as to `-template`: its size must match
+`-mem`, warmpoold warns when it was saved from a session, and with `-prefetch` its working
+set is recorded before its pool fills. `GET /v1/stats` keeps `pool` as the default
+template's pool, which the client and the scripts read, and adds `pools` with every
+template's. `warmpool isolation` counts the VMs of every pool, or its teardown check would
+fail once a second pool holds VMs. This step keeps fixed targets, one refill hold and
+concurrency cap per pool, and a VM cap that adds up every pool. A shared refill cap and
+hold, demand-driven targets and one VM budget are the next steps of #8.

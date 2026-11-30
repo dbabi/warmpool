@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dbabi/warmpool/internal/pool"
 	"math"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 type fakeMachine struct {
 	id        string
+	template  string // what Restore loaded; "" for a cold boot
 	paused    bool
 	inited    bool
 	warmed    bool
@@ -189,6 +191,7 @@ func (l *fakeLauncher) Restore(ctx context.Context, t string, paused bool) (Mach
 	}
 	m := l.mk()
 	m.paused = paused
+	m.template = t
 	return m, nil
 }
 func (l *fakeLauncher) Boot(context.Context) (Machine, error) {
@@ -229,6 +232,49 @@ func TestCreateSources(t *testing.T) {
 	}
 	if len(s.List()) != 3 {
 		t.Fatal(len(s.List()))
+	}
+}
+
+func TestEachTemplateClaimsFromItsOwnPool(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Pools: map[string]int{"alt": 2}})
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.WaitPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.PoolsStats(); len(st) != 2 || st["base"].Ready != 1 || st["alt"].Ready != 2 {
+		t.Fatalf("pools %+v", st)
+	}
+	for _, tmpl := range []string{"alt", "alt", "base"} {
+		sess, err := s.Create(ctx, tmpl, ModeAuto)
+		if err != nil || sess.Source != SourceWarm || sess.m.(*fakeMachine).template != tmpl {
+			t.Fatalf("%s: %+v %v, want a hit from its own pool", tmpl, sess, err)
+		}
+	}
+	st := s.PoolsStats()
+	if st["alt"].Hits != 2 || st["base"].Hits != 1 || s.PoolStats().Hits != 1 {
+		t.Fatalf("hits: pools %+v, default %+v", st, s.PoolStats())
+	}
+	// A template without a pool restores on demand, as before.
+	l.templates["other"] = true
+	if sess, err := s.Create(ctx, "other", ModeAuto); err != nil || sess.Source != SourceRestore {
+		t.Fatalf("other: %+v %v", sess, err)
+	}
+}
+
+func TestNoExtraPoolsKeepsOneDefaultPool(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 2})
+	defer s.Close()
+	if st := s.PoolsStats(); len(st) != 1 || st["base"].Target != 2 {
+		t.Fatalf("pools %+v", st)
+	}
+	s2 := New(l, Config{DefaultTemplate: "base"})
+	defer s2.Close()
+	if st := s2.PoolsStats(); len(st) != 0 || s2.PoolStats() != (pool.Stats{}) {
+		t.Fatalf("-pool 0: pools %+v", st)
 	}
 }
 

@@ -34,6 +34,7 @@ type Service interface {
 	Snapshot(ctx context.Context, id, template string) error
 	Destroy(id string) error
 	PoolStats() pool.Stats
+	PoolsStats() map[string]pool.Stats
 }
 
 // TemplateLister lists templates for GET /v1/templates.
@@ -55,7 +56,8 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "sessions": len(s.List())})
+		// "pool" is the default template's, as before; "pools" has every template's.
+		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "sessions": len(s.List())})
 	})
 	mux.HandleFunc("GET /v1/templates", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, templates())

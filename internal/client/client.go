@@ -167,13 +167,18 @@ func (c *Client) Destroy(ctx context.Context, id string) error {
 	return c.do(ctx, "DELETE", "/v1/sessions/"+url.PathEscape(id), nil, nil)
 }
 
-// Stats is GET /v1/stats.
+// PoolStats is one template's warm pool in GET /v1/stats.
+type PoolStats struct {
+	Target, Ready, Inflight int
+	Hits, Misses            uint64
+}
+
+// Stats is GET /v1/stats. Pool is the default template's pool; Pools has
+// every template's (absent from a daemon older than #8).
 type Stats struct {
-	Pool struct {
-		Target, Ready, Inflight int
-		Hits, Misses            uint64
-	} `json:"pool"`
-	Sessions int `json:"sessions"`
+	Pool     PoolStats            `json:"pool"`
+	Pools    map[string]PoolStats `json:"pools"`
+	Sessions int                  `json:"sessions"`
 }
 
 // Stats returns daemon counters.
