@@ -171,7 +171,9 @@ func recordWorkingSet(ctx context.Context, m *vm.Manager, name string) error {
 		return err
 	}
 	for _, argv := range vm.WarmupCommands {
-		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv}); err != nil {
+		// The same agent timeout as prewarm: in a template saved from a
+		// session, these binaries are the session's (DECISIONS.md, Prewarm).
+		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv, TimeoutMS: 30000}); err != nil {
 			return fmt.Errorf("record exec: %w", err)
 		}
 	}

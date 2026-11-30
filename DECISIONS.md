@@ -109,8 +109,16 @@ is already in Firecracker's memory. A claim plus first exec made 1,654 such exit
 each under nesting. Prewarm resumes each restored pool VM, runs `vm.WarmupCommands` (what
 the working set was recorded with), then pauses it. Those exits happen before the claim, and
 claim plus first exec fell to 74 (`results/kvm-exits/`). Cost: about 0.5 s of guest CPU per
-refill, off the claim path. The warm-up runs only fixed commands, before any client is
-involved. Init still reseeds the RNG and sets the clock at the claim.
+refill, off the claim path. Init still reseeds the RNG and sets the clock at the claim.
+Trust model: the warm-up commands are fixed, but they run inside the template's state. In a
+template warmpoold built, that is its own image. In a template saved from a session
+(`POST /v1/sessions/{id}/snapshot`, then `-template`), the session's binaries and files
+decide whether `true`, `sh`, `ls` and `cat` succeed and how long they take, just as they do
+for every session restored from it. The host bounds the wait: each warm-up exec gets a 30 s
+agent timeout, each pool create (restore + prewarm) `CreateTimeout`, and the startup
+working-set recording 2 min, after which warmpoold exits. `source` in meta.json tells a
+saved template apart from warmpoold's own build (`vm.SessionSource`, #14). Templates saved
+before #14 may still say `"boot"`.
 
 **Keep pool VMs running (`-pool-running`).** A pool VM that waited paused for 2 s or more
 took 103-190 ms in its first agent call; one claimed after 0.2 s took 63-69 ms
