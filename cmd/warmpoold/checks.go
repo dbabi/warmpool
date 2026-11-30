@@ -31,8 +31,7 @@ func checkCounts(maxSess, pool, poolPar int) error {
 
 // hostLock is warmpoold's single-instance lock. It is host-wide, not per
 // -state, because what two daemons would collide on is host-wide: the
-// uids (30000 + slot), the warmpool cgroup, the warmpool-* netns that
-// startup cleanup deletes, and the default -socket.
+// uids (30000 + slot), the warmpool cgroup and the default -socket.
 const hostLock = "/run/warmpool/warmpoold.lock"
 
 // lockHost takes an exclusive flock on path, waiting while another
