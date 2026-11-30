@@ -102,6 +102,15 @@ func (c *Client) Get(ctx context.Context, id string) (*service.Session, error) {
 // bytes: whatever is not UTF-8 travels base64-encoded in stdin_b64,
 // stdout_b64 and stderr_b64, since a JSON string carries only UTF-8.
 func (c *Client) Exec(ctx context.Context, id string, r service.ExecRequest) (*service.ExecResult, error) {
+	// json.Marshal would turn bytes that are not UTF-8 into U+FFFD; only stdin
+	// has an exact form (stdin_b64), so refuse the rest instead.
+	for _, f := range [][]string{r.Argv, r.Env, {r.Dir}} {
+		for _, v := range f {
+			if !utf8.ValidString(v) {
+				return nil, fmt.Errorf("exec: argv, env and dir must be UTF-8, got %q", v)
+			}
+		}
+	}
 	req := struct {
 		service.ExecRequest
 		StdinB64 []byte `json:"stdin_b64,omitempty"`

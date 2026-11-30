@@ -528,3 +528,62 @@ func TestServeStopsAllListenersWhenOneFails(t *testing.T) {
 		t.Fatal("healthy listener left open")
 	}
 }
+
+func TestLoneSurrogate(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{"a":"x"}`:                    false,
+		`{"a":"\udcff"}`:               true,  // low, alone
+		`{"a":"\ud83d"}`:               true,  // high, alone
+		`{"a":"\ud83dx"}`:              true,  // high, then text
+		`{"a":"\ud83d\u0041"}`:         true,  // high, then an escaped non-surrogate
+		`{"a":"\ud83d\ude00"}`:         false, // an escaped valid pair (U+1F600)
+		`{"a":"\ufffd"}`:               false, // an escaped U+FFFD is fine
+		"{\"a\":\"\U0001F600\ufffd\"}": false, // the same as raw UTF-8
+		`{"a":"\\udcff"}`:              false, // an escaped backslash, then text
+		`{"a":"\\\udcff"}`:             true,  // an escaped backslash, then an escape
+		`{"\udcff":1}`:                 true,  // keys are strings too
+		`{"a":"\"\udcff"}`:             true,  // after an escaped quote, still in the string
+		`{"a":"x"} \udcff`:             false, // outside any string: not ours to judge
+		`{"a":"\u12"}`:                 false, // malformed: left to the decoder
+		`{"a":["ok","\uD800\uDC00"]}`:  false, // upper-case hex, a valid pair
+	} {
+		if got := loneSurrogate([]byte(in)); got != want {
+			t.Errorf("loneSurrogate(%s) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestPathsAndArgsMustBeUTF8(t *testing.T) {
+	f := newFakeSvc()
+	f.sessions["s1"] = &service.Session{ID: "s1"}
+	f.files["/a\xff"] = []byte("other")
+	h := Handler(f, func() any { return nil })
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/a%FF", "x"); rec.Code != 400 || !strings.Contains(rec.Body.String(), "must be UTF-8") {
+		t.Fatalf("PUT non-UTF-8 path: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "GET", "/v1/sessions/s1/files?path=/a%FF", ""); rec.Code != 400 {
+		t.Fatalf("GET non-UTF-8 path: %d %s", rec.Code, rec.Body)
+	}
+	for _, body := range []string{
+		`{"argv":["touch","/tmp/\udcff"]}`,
+		`{"argv":["env"],"env":["X=\udcfe"]}`,
+		`{"argv":["pwd"],"dir":"/tmp/\ud800"}`,
+		`{"argv":["cat"],"stdin":"\udcff"}`,
+	} {
+		if rec := do(t, h, "POST", "/v1/sessions/s1/exec", body); rec.Code != 400 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"argv":["echo","\ud83d\ude00"]}`: "echo \U0001F600",
+		`{"argv":["echo","\ufffd"]}`:       "echo \ufffd",
+		`{"argv":["echo","\\udcff"]}`:      `echo \udcff`,
+	} {
+		rec := do(t, h, "POST", "/v1/sessions/s1/exec", body)
+		var res service.ExecResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		if rec.Code != 200 || res.Stdout != want {
+			t.Errorf("%s: %d %q, want %q", body, rec.Code, res.Stdout, want)
+		}
+	}
+}
