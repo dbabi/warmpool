@@ -262,7 +262,8 @@ func TestOps(t *testing.T) {
 	if _, err := s.Exec(ctx, sess.ID, ExecRequest{}); !errors.Is(err, ErrBadRequest) {
 		t.Fatal(err)
 	}
-	if err := s.PutFile(ctx, sess.ID, "/a", []byte("hi"), 0o600); err != nil {
+	mode := uint32(0o600)
+	if err := s.PutFile(ctx, sess.ID, "/a", []byte("hi"), &mode); err != nil {
 		t.Fatal(err)
 	}
 	if g, err := s.Get(sess.ID); err != nil || g.Machine.Uffd != 1 || g.ID != sess.ID {

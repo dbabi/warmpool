@@ -29,7 +29,7 @@ type fakeSvc struct {
 	sessions map[string]*service.Session
 	files    map[string][]byte
 	lastMode service.Mode
-	lastPut  uint32
+	lastPut  *uint32
 	lastExec service.ExecRequest
 }
 
@@ -77,7 +77,7 @@ func (f *fakeSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*se
 	f.mu.Unlock()
 	return &service.ExecResult{ExitCode: 7, Stdout: strings.Join(r.Argv, " ") + r.Stdin, Stderr: r.Stdin}, nil
 }
-func (f *fakeSvc) PutFile(_ context.Context, id, p string, d []byte, mode uint32) error {
+func (f *fakeSvc) PutFile(_ context.Context, id, p string, d []byte, mode *uint32) error {
 	if _, err := f.Get(id); err != nil {
 		return err
 	}
@@ -131,8 +131,15 @@ func TestAPIFlow(t *testing.T) {
 	if rec.Code != 200 || res.ExitCode != 7 || res.Stdout != "echo hi" {
 		t.Fatalf("exec: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/x&mode=600", "data!"); rec.Code != 204 || f.lastPut != 0o600 {
-		t.Fatalf("put: %d %s mode %o", rec.Code, rec.Body, f.lastPut)
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/x&mode=600", "data!"); rec.Code != 204 || f.lastPut == nil || *f.lastPut != 0o600 {
+		t.Fatalf("put: %d %s mode %v", rec.Code, rec.Body, f.lastPut)
+	}
+	// mode=0 is a real mode; no mode reaches the service as nil.
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/z&mode=0", "z"); rec.Code != 204 || f.lastPut == nil || *f.lastPut != 0 {
+		t.Fatalf("put mode=0: %d mode %v", rec.Code, f.lastPut)
+	}
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/y", "y"); rec.Code != 204 || f.lastPut != nil {
+		t.Fatalf("put without mode: %d mode %v", rec.Code, f.lastPut)
 	}
 	if rec := do(t, h, "GET", "/v1/sessions/s1/files?path=/x", ""); rec.Code != 200 || rec.Body.String() != "data!" {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body)

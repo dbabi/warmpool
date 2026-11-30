@@ -25,11 +25,11 @@ func (stubSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*servi
 	}
 	return &service.ExecResult{ExitCode: 1, Stdout: r.Argv[2] + r.Stdin, Stderr: "bad\n" + r.Stdin}, nil
 }
-func (stubSvc) PutFile(context.Context, string, string, []byte, uint32) error { return nil }
-func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)       { return []byte{0, 1}, nil }
-func (stubSvc) Destroy(string) error                                          { return nil }
-func (stubSvc) List() []*service.Session                                      { return nil }
-func (stubSvc) PoolStats() pool.Stats                                         { return pool.Stats{Target: 1, Ready: 1} }
+func (stubSvc) PutFile(context.Context, string, string, []byte, *uint32) error { return nil }
+func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)        { return []byte{0, 1}, nil }
+func (stubSvc) Destroy(string) error                                           { return nil }
+func (stubSvc) List() []*service.Session                                       { return nil }
+func (stubSvc) PoolStats() pool.Stats                                          { return pool.Stats{Target: 1, Ready: 1} }
 
 func TestClientOverUnixSocket(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "warmpool-cl")

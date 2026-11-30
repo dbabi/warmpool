@@ -476,7 +476,7 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 }
 
 // PutFile writes a file in a session.
-func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
+func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode *uint32) error {
 	return s.with(ctx, id, false, func(sess *Session) error {
 		_, _, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
 		return err

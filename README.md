@@ -31,7 +31,7 @@ API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopbac
 |---|---|---|
 | POST | `/v1/sessions` | `{"template":"base","mode":""\|"restore"\|"cold"}` → session (source `warm`/`restore`/`cold`, timed phases) |
 | POST | `/v1/sessions/{id}/exec` | `{"argv":[...],"stdin":"","env":[],"timeout_ms":0}`, up to 16 MiB (`stdin_b64`, base64, instead of `stdin` for bytes that are not UTF-8) → exit code, stdout, stderr. A stream that is not UTF-8, or is over 64 KiB and would be over twice its base64 as JSON text (many control bytes such as NUL), comes as `stdout_b64`/`stderr_b64` (base64, exact bytes) instead, and its text is `""` |
-| PUT / GET | `/v1/sessions/{id}/files?path=/abs/path` | raw body, up to 16 MiB |
+| PUT / GET | `/v1/sessions/{id}/files?path=/abs/path[&mode=644]` | raw body, up to 16 MiB. `mode` is octal, 0 to 777; without it an existing regular file keeps its mode and anything else gets 0644 |
 | POST | `/v1/sessions/{id}/snapshot` | `{"template":"name"}`: saves the running session as a new template |
 | DELETE | `/v1/sessions/{id}` | destroy |
 | GET | `/v1/sessions`, `/v1/templates`, `/v1/stats`, `/healthz` | |

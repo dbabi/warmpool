@@ -29,7 +29,7 @@ type Service interface {
 	Get(id string) (*service.Session, error)
 	List() []*service.Session
 	Exec(ctx context.Context, id string, r service.ExecRequest) (*service.ExecResult, error)
-	PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error
+	PutFile(ctx context.Context, id, path string, data []byte, mode *uint32) error
 	GetFile(ctx context.Context, id, path string) ([]byte, error)
 	Snapshot(ctx context.Context, id, template string) error
 	Destroy(id string) error
@@ -114,20 +114,24 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 	})
 	mux.HandleFunc("PUT /v1/sessions/{id}/files", func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Query().Get("path")
-		mode := uint64(0o644)
+		// No mode: the agent keeps an existing regular file's mode, else 0644.
+		// mode=0 is a real mode (0000).
+		var mode *uint32
 		if m := r.URL.Query().Get("mode"); m != "" {
-			var err error
-			if mode, err = strconv.ParseUint(m, 8, 32); err != nil || mode > 0o777 {
+			v, err := strconv.ParseUint(m, 8, 32)
+			if err != nil || v > 0o777 {
 				writeErr(w, service.ErrBadRequest)
 				return
 			}
+			u := uint32(v)
+			mode = &u
 		}
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxFile))
 		if err != nil {
 			http.Error(w, "body too large or unreadable", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if err := s.PutFile(r.Context(), r.PathValue("id"), path, data, uint32(mode)); err != nil {
+		if err := s.PutFile(r.Context(), r.PathValue("id"), path, data, mode); err != nil {
 			writeErr(w, err)
 			return
 		}
