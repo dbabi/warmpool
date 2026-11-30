@@ -12,6 +12,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# bash -eo pipefail: a failing command before "| tee" fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   lint:
     name: lint (gofmt, vet x3, shellcheck, mascot)
@@ -67,3 +72,56 @@ jobs:
           go-version-file: go.mod
       - name: go test -race
         run: go test -race -count=1 ./...
+
+  kvm:
+    name: kvm (x86_64, nested; boot, snapshot, restore, prewarm, RNG)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: /dev/kvm for the runner
+        # GitHub's runners are VMs, so this KVM is nested, as in the Lima VM.
+        # The udev rule is the one GitHub's changelog gives for /dev/kvm.
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm /dev/userfaultfd /dev/net/tun
+          lscpu | grep -E 'Model name|Virtualization|Hypervisor' || true
+          uname -r
+      - name: packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q xfsprogs
+      - name: inputs (pinned by SHA-256)
+        # Firecracker's tarball matches the release's .sha256.txt and Alpine's
+        # matches its .sha256 file. The CI kernel has no published checksum;
+        # its hash was recorded when the job was written.
+        run: |
+          sudo install -d -o "$USER" /opt/warmpool
+          cd /opt/warmpool
+          fetch() { curl -sSfL --retry 3 -o "$1" "$2" && echo "$3  $1" | sha256sum -c -; }
+          fetch fc.tgz https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+          tar xzf fc.tgz
+          fetch vmlinux https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/x86_64/vmlinux-6.1.155 e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2
+          fetch alpine.tgz https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012
+      - name: setup-host and build (root)
+        run: |
+          go mod download
+          as_root() { sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" GOFLAGS=-buildvcs=false "$@"; }
+          as_root env WARMPOOL_XFS_SIZE=8G scripts/setup-host.sh
+          as_root scripts/build.sh
+      - name: KVM integration tests (root)
+        run: |
+          sudo install -d /srv/warmpool/tmp
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" GOFLAGS=-buildvcs=false \
+            WARMPOOL_INTEGRATION=1 WARMPOOL_RNG=1 TMPDIR=/srv/warmpool/tmp \
+            go test -race -count=1 -v -skip '^TestDebugTimings$' ./internal/vm/ 2>&1 | tee kvm.log
+          if grep -q -- '--- SKIP' kvm.log; then echo "a KVM test skipped"; exit 1; fi
+          for t in TestBootSnapshotRestore TestPrewarmKeepRunning TestCloneRNGWithoutInit TestCloneFromJail; do
+            grep -q -- "--- PASS: $t " kvm.log || { echo "$t did not pass"; exit 1; }
+          done
+      - name: Firecracker logs on failure
+        if: failure()
+        run: sudo find /srv/warmpool -name firecracker.log -exec sh -c 'echo "== $1"; tail -50 "$1"' _ {} \; 2>/dev/null || true
