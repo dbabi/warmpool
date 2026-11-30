@@ -77,6 +77,17 @@ class BuildTest(unittest.TestCase):
     def test_sources_are_valid(self):
         self.assertEqual(build.main(["--check"]), 0)
 
+    def test_decode_png_round_trip(self):
+        w, h, px = build.decode_png(build.png_bytes(["or", ".h"], 2))
+        self.assertEqual((w, h), (4, 4))
+        self.assertEqual(px[0:4], bytes(build.rgba("o")))
+        self.assertEqual(px[8:12], bytes(build.rgba("r")))
+        with self.assertRaises(ValueError):
+            build.decode_png(b"not a png")
+
+    def test_committed_files_match_sources(self):
+        self.assertEqual(build.main(["--verify"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

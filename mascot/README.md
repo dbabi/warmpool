@@ -88,9 +88,10 @@ images in HTML with `width` set to such a multiple, and never with CSS smoothing
 
 1. Edit a grid: one string per row, one palette key per cell, `.` for transparent.
 2. Run `python3 mascot/build.py`. It checks every grid (size, keys) and the glyphs, then
-   writes every built file. `--check` runs the checks only.
+   writes every built file. `--check` runs the checks only. `--verify` compares the
+   committed files with a fresh render, pixel by pixel.
 3. Run `python3 -m unittest discover -s mascot` for the build script's own tests.
-4. Look at the PNGs at 100% zoom before you commit. CI rebuilds them and fails if the
-   committed files differ.
+4. Look at the PNGs at 100% zoom before you commit. CI runs `--verify` and fails if a
+   committed file no longer matches its source.
 
 Kip and these images are part of warmpool and use its license (Apache-2.0).

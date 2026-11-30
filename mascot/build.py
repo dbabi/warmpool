@@ -5,8 +5,10 @@ Sources (edit these):  poses/*.json, icons/favicon.json, the GLYPHS below.
 Outputs (do not edit): poses/*.png, warmpool-mascot.png/.svg, banner.png,
                        social-preview.png, icons/*.png
 
-Usage:  python3 mascot/build.py          # check, then write every output
-        python3 mascot/build.py --check  # check the grids only
+Usage:  python3 mascot/build.py           # check, then write every output
+        python3 mascot/build.py --check   # check the grids only
+        python3 mascot/build.py --verify  # check, and compare the committed PNGs
+                                          # pixels with a fresh render (CI)
 
 Standard library only. Each grid is a list of rows of palette keys; "." is
 transparent. Every image is a whole-number scale of its grid, so the art
@@ -176,6 +178,32 @@ def banner(mascot_rows):
     return ["".join(r) for r in grid]
 
 
+def decode_png(data):
+    """Return (width, height, RGBA bytes) of an 8-bit RGBA PNG with filter 0
+    rows, which is what png_bytes writes."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    pos, idat, w, h = 8, b"", 0, 0
+    while pos < len(data):
+        (n,) = struct.unpack(">I", data[pos:pos + 4])
+        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h = struct.unpack(">II", body[:8])
+            if body[8:10] != b"\x08\x06":
+                raise ValueError("want 8-bit RGBA")
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    stride = 1 + 4 * w
+    out = bytearray()
+    for y in range(h):
+        if raw[y * stride] != 0:
+            raise ValueError("row filter is not 0; was this file written by build.py?")
+        out += raw[y * stride + 1:(y + 1) * stride]
+    return w, h, bytes(out)
+
+
 def write(path, data, mode="wb"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, mode) as f:
@@ -199,23 +227,47 @@ def main(argv):
         print("ok: grids, palette and glyphs are valid")
         return 0
 
-    for name, rows in poses.items():
-        write(os.path.join(HERE, "poses", f"{name}.png"), png_bytes(rows, 8))
-    write(os.path.join(HERE, "warmpool-mascot.png"), png_bytes(poses["float"], 8))
-    write(os.path.join(HERE, "warmpool-mascot.svg"), svg_text(poses["float"], 8), "w")
-    write(os.path.join(HERE, "banner.png"), png_bytes(ban, 4))
+    pngs = {os.path.join("poses", f"{n}.png"): png_bytes(r, 8) for n, r in poses.items()}
+    pngs["warmpool-mascot.png"] = png_bytes(poses["float"], 8)
+    pngs["banner.png"] = png_bytes(ban, 4)
     # Social preview: 1280x640, the banner at 8x centered on Highlight.
     bw, bh = len(ban[0]), len(ban)
     sp = [["h"] * 160 for _ in range(80)]
     paste(sp, ban, (160 - bw) // 2, (80 - bh) // 2)
-    write(os.path.join(HERE, "social-preview.png"), png_bytes(["".join(r) for r in sp], 8))
-    write(os.path.join(HERE, "icons", "favicon-16.png"), png_bytes(fav, 1))
-    write(os.path.join(HERE, "icons", "favicon-32.png"), png_bytes(fav, 2))
+    pngs["social-preview.png"] = png_bytes(["".join(r) for r in sp], 8)
+    pngs[os.path.join("icons", "favicon-16.png")] = png_bytes(fav, 1)
+    pngs[os.path.join("icons", "favicon-32.png")] = png_bytes(fav, 2)
     for s in (64, 128, 256):
-        write(os.path.join(HERE, "icons", f"icon-{s}.png"), png_bytes(poses["float"], s // 32))
+        pngs[os.path.join("icons", f"icon-{s}.png")] = png_bytes(poses["float"], s // 32)
     # Avatar: 460 px square, Kip at 14x on Surface with 6 px padding.
-    surface = rgba("v")
-    write(os.path.join(HERE, "icons", "avatar-460.png"), png_bytes(poses["float"], 14, bg=surface, pad=6))
+    pngs[os.path.join("icons", "avatar-460.png")] = png_bytes(poses["float"], 14, bg=rgba("v"), pad=6)
+    svg = svg_text(poses["float"], 8)
+
+    if "--verify" in argv:
+        # Compare pixels, not bytes: zlib builds may compress differently.
+        stale = []
+        for rel, want in sorted(pngs.items()):
+            try:
+                with open(os.path.join(HERE, rel), "rb") as f:
+                    if decode_png(f.read()) != decode_png(want):
+                        stale.append(rel)
+            except (OSError, ValueError):
+                stale.append(rel)
+        try:
+            with open(os.path.join(HERE, "warmpool-mascot.svg")) as f:
+                if f.read() != svg:
+                    stale.append("warmpool-mascot.svg")
+        except OSError:
+            stale.append("warmpool-mascot.svg")
+        if stale:
+            print("stale (run python3 mascot/build.py): " + ", ".join(stale))
+            return 1
+        print(f"ok: {len(pngs) + 1} built files match their sources")
+        return 0
+
+    for rel, data in pngs.items():
+        write(os.path.join(HERE, rel), data)
+    write(os.path.join(HERE, "warmpool-mascot.svg"), svg, "w")
     print("ok: wrote poses, mascot, banner, social preview and icons")
     return 0
 
