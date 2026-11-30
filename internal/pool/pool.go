@@ -135,6 +135,7 @@ type Pool[T any] struct {
 
 	mu       sync.Mutex
 	ready    []T
+	readyAt  []time.Time // when each ready item became ready
 	inflight int
 	closed   bool
 	backoff  time.Duration
@@ -203,6 +204,7 @@ func (p *Pool[T]) TryGet() (item T, ok bool, err error) {
 	var zero T
 	p.ready[0] = zero
 	p.ready = p.ready[1:]
+	p.readyAt = p.readyAt[1:]
 	p.stats.Hits++
 	// Hold refills after a hit, but never past an empty pool, and never
 	// longer than RefillDelay after the first hit of a burst: re-arming on
@@ -365,9 +367,55 @@ func (p *Pool[T]) create() {
 		p.f.Destroy(item)
 		return
 	}
+	if len(p.ready) >= p.cfg.Target { // SetTarget lowered it meanwhile
+		p.mu.Unlock()
+		p.f.Destroy(item)
+		return
+	}
 	p.ready = append(p.ready, item)
+	p.readyAt = append(p.readyAt, time.Now())
 	p.mu.Unlock()
 	p.kick()
+}
+
+// SetTarget changes the number of ready items to keep. Lowering it
+// destroys the oldest ready items over the new target; raising it starts
+// the refill (past any hold, like a miss).
+func (p *Pool[T]) SetTarget(n int) {
+	if n < 0 {
+		n = 0
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	if n > p.cfg.Target {
+		p.holdTill = time.Time{}
+		p.exempt = true
+	}
+	p.cfg.Target, p.stats.Target = n, n
+	var drop []T
+	if excess := len(p.ready) - n; excess > 0 {
+		drop = append(drop, p.ready[:excess]...)
+		p.ready = append(p.ready[:0:0], p.ready[excess:]...)
+		p.readyAt = append(p.readyAt[:0:0], p.readyAt[excess:]...)
+	}
+	p.mu.Unlock()
+	for _, it := range drop {
+		p.f.Destroy(it)
+	}
+	p.kick()
+}
+
+// Oldest is how long the oldest ready item has waited (0 with none).
+func (p *Pool[T]) Oldest() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.readyAt) == 0 {
+		return 0
+	}
+	return time.Since(p.readyAt[0])
 }
 
 // Close stops refilling, waits for in-flight Creates and destroys every
@@ -387,7 +435,7 @@ func (p *Pool[T]) Close() {
 	p.wg.Wait()
 	p.mu.Lock()
 	items := p.ready
-	p.ready = nil
+	p.ready, p.readyAt = nil, nil
 	p.mu.Unlock()
 	for _, it := range items {
 		p.f.Destroy(it)

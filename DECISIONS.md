@@ -463,3 +463,25 @@ one pool had that rule before. With no `-pools`, the one pool keeps its own cap 
 on the same code path as before. A freed slot wakes every pool, and the first to run takes
 it. No pool has priority yet; the demand-driven targets of step 3 decide how much each pool
 asks for.
+
+**Pool targets can follow demand (`-pool-auto`, #8, step 3).** With `-pool-auto`, a template
+gets a pool on its first auto-mode create, and every pool's target moves within bounds:
+- A miss raises that template's target by one, up to `-pool-max` (default 4). So a burst of
+  n creates on a template with no pool asks for min(n, 4) VMs, and steady claims that hit
+  change nothing.
+- A pool VM unclaimed for `-pool-idle` (default 60 s) lowers its pool's target by one, and
+  that VM is destroyed.
+- A template with no create for `-pool-forget` (default 10 min) falls to its floor.
+- Floors are `-pool` for `-template` and the `-pools` targets; every other template's floor
+  is 0. A template's ceiling is the larger of its floor and `-pool-max`.
+- `-pool-total` caps all pools' targets together (default `-pool` plus `-pools` plus
+  `-pool-max`), and the VM cap counts it, so pools cannot take the slots sessions need. A
+  miss that would pass it raises nothing.
+
+A new pool stays at target 0 until its template is prepared: with `-prefetch`, warmpoold
+records a missing working set first, as at startup, and a create restores on demand
+meanwhile. A failed preparation is retried at the next miss after a minute. The sizer
+checks every quarter of the shorter of `-pool-idle` and `-pool-forget`. It decides under
+the pools' lock and destroys VMs outside it, so a create never waits for a teardown.
+Without `-pool-auto` nothing here runs, and the targets stay fixed. Taking another
+template's idle pool VM when no slot is free, and queueing creates, are step 4.
