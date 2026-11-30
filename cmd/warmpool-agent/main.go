@@ -1,0 +1,67 @@
+//go:build linux
+
+// Command warmpool-agent runs as PID 1 inside a warmpool guest. It mounts
+// the basic filesystems, reaps orphans and serves host requests on vsock.
+package main
+
+import (
+	"log"
+	"os"
+	"os/exec"
+	"time"
+
+	"github.com/dbabi/warmpool/internal/agent"
+	"github.com/dbabi/warmpool/internal/agentproto"
+	"golang.org/x/sys/unix"
+)
+
+func main() {
+	log.SetFlags(0)
+	log.SetPrefix("warmpool-agent: ")
+	env := []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME=/root",
+		"TERM=dumb",
+	}
+	var reaper *agent.Reaper
+	if os.Getpid() == 1 {
+		setupPID1()
+		reaper = agent.NewReaper()
+		go agent.RunReapLoop(reaper)
+	}
+	l, err := agent.ListenVsock(agentproto.Port)
+	if err != nil {
+		log.Fatal(err)
+	}
+	a := &agent.Agent{Sys: agent.LinuxSystem{}, Reaper: reaper, PipeGrace: 200 * time.Millisecond, Env: env}
+	log.Printf("listening on vsock port %d", agentproto.Port)
+	log.Fatal(a.Serve(l))
+}
+
+func setupPID1() {
+	mounts := []struct {
+		src, dst, fstype string
+		flags            uintptr
+		data             string
+	}{
+		{"proc", "/proc", "proc", unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC, ""},
+		{"sysfs", "/sys", "sysfs", unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC, ""},
+		{"devtmpfs", "/dev", "devtmpfs", unix.MS_NOSUID, "mode=0755"},
+		{"devpts", "/dev/pts", "devpts", unix.MS_NOSUID | unix.MS_NOEXEC, "gid=5,mode=620,ptmxmode=666"},
+		{"tmpfs", "/dev/shm", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777"},
+		{"tmpfs", "/tmp", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777"},
+		{"tmpfs", "/run", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=0755"},
+	}
+	for _, m := range mounts {
+		_ = os.MkdirAll(m.dst, 0o755)
+		if err := unix.Mount(m.src, m.dst, m.fstype, m.flags, m.data); err != nil && err != unix.EBUSY {
+			log.Printf("mount %s: %v", m.dst, err)
+		}
+	}
+	_ = unix.Sethostname([]byte("warmpool"))
+	// eth0 is configured by the kernel ip= argument; bring up loopback.
+	// Before the reap loop starts, so os/exec may wait for it.
+	if out, err := exec.Command("/sbin/ip", "link", "set", "lo", "up").CombinedOutput(); err != nil {
+		log.Printf("lo up: %v %s", err, out)
+	}
+}
