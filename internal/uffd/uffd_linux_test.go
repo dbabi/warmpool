@@ -120,11 +120,19 @@ func TestServesFaultsFromFile(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("faults not served; stats %+v err %v", h.Stats(), h.Err())
 	}
+	// The faulting thread wakes inside the ioctl, before the handler bumps
+	// its counter for that page, so the last count can lag the read.
 	st := h.Stats()
-	if st.Faults != pages || st.Copied != pages/2 || st.Zero != pages/2 {
+	for deadline := time.Now().Add(5 * time.Second); st.Copied+st.Zero < pages && time.Now().Before(deadline); st = h.Stats() {
+		time.Sleep(time.Millisecond)
+	}
+	// A fault can be reported twice: a signal (Go's async preemption uses
+	// SIGURG) interrupts the blocked thread, the fault restarts, and the
+	// kernel queues a second event, which the handler resolves with EEXIST.
+	if st.Copied != pages/2 || st.Zero != pages/2 || st.Faults != st.Copied+st.Zero+st.Exists {
 		t.Fatalf("stats %+v", st)
 	}
-	if rec := h.Recorded(); len(rec) != pages || rec[0] != 0 || rec[1] != 4096 {
+	if rec := dedup(h.Recorded()); len(rec) != pages || rec[0] != 0 || rec[1] != 4096 {
 		t.Fatalf("recorded %v", rec)
 	}
 	unix.Close(fd)
@@ -160,7 +168,12 @@ func TestPrefetch(t *testing.T) {
 	if !bytes.Equal(mem, want) {
 		t.Fatal("memory wrong")
 	}
-	if st := h.Stats(); st.Faults != pages-uint64(len(pre)) {
+	st := h.Stats()
+	for deadline := time.Now().Add(5 * time.Second); st.Copied+st.Zero < pages && time.Now().Before(deadline); st = h.Stats() {
+		time.Sleep(time.Millisecond)
+	}
+	// Prefetched pages never fault; every other page faults at least once.
+	if st.Faults < pages-uint64(len(pre)) || st.Faults != st.Copied+st.Zero+st.Exists-uint64(len(pre)) {
 		t.Fatalf("stats %+v", st)
 	}
 }
@@ -265,4 +278,17 @@ func TestFaultErrRepanicsOtherPanics(t *testing.T) {
 		}
 	}()
 	_ = faultErr("bug")
+}
+
+// dedup keeps the first occurrence of each offset, in order.
+func dedup(offs []uint64) []uint64 {
+	seen := map[uint64]bool{}
+	var out []uint64
+	for _, o := range offs {
+		if !seen[o] {
+			seen[o] = true
+			out = append(out, o)
+		}
+	}
+	return out
 }
