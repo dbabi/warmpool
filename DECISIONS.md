@@ -11,8 +11,8 @@ free, and stopped when not in use. Its VMs, containers and temp files are named
 listeners use 127.0.0.1:18150-18159 or Unix sockets. With egress on (#6), warmpoold also
 listens on 172.16.0.1:18151 and 172.16.0.1:18152 inside each session's network namespace,
 and nowhere else: only that session's guest can reach them (2026-11-30, "Egress").
-`warmpool isolation -egress` lists the listeners in the host namespace and in every session
-namespace. The project stays under 30 GB of disk.
+`warmpool isolation -egress` (rollout step W5) will list the listeners in the host namespace
+and in every session namespace. The project stays under 30 GB of disk.
 Probes and tests touch only this machine and its own sandboxes, with fake credentials
 and capped resource tests. Scripts refer to this as "the shared-host rule".
 
