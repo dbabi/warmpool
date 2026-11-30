@@ -74,9 +74,19 @@ virtio-rng device, so the CRNG seeds at boot without blocking getrandom.
 
 **API on a Unix socket by default (0600, root), optional TCP on loopback only.** The daemon
 refuses a non-loopback `-listen`. The handler also rejects requests whose Host header is not a
-loopback name, which blocks DNS rebinding against the TCP listener. No authentication beyond
-socket permissions: the API is local-only by design, the same model as the Docker socket.
-Lima forwards nothing from this VM to the Mac.
+loopback name, which blocks DNS rebinding against the TCP listener, and cross-site browser
+requests (`http.CrossOriginProtection`, by Sec-Fetch-Site or Origin), which blocks a page that
+POSTs to 127.0.0.1 directly. No authentication beyond socket permissions: the API is
+local-only by design, the same model as the Docker socket. So the TCP listener is open to
+every process in the VM, and Lima forwards nothing from this VM to the Mac (TCP or UDP). One
+daemon owns a state dir and its socket: warmpoold holds an flock on `<state>/warmpoold.lock`,
+so a second one waits instead of killing the first one's microVMs in its startup cleanup.
+
+**Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
+use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
+request can send `stdin_b64` instead of `stdin`, and a response adds `stdout_b64` or
+`stderr_b64` (base64, exact bytes) for a stream that is not valid UTF-8. The Go client uses
+them.
 
 **Host-side tools shell out to `ip` and `cp`.** Netns and tap setup runs `ip -batch` (two
 execs per VM), and reflink uses `cp --reflink=always`. This avoids a netlink dependency for

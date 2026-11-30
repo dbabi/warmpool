@@ -49,11 +49,19 @@ func main() {
 	if *backend != string(vm.BackendUffd) && *backend != string(vm.BackendFile) {
 		log.Fatalf("bad -backend %q", *backend)
 	}
+	if err := checkCounts(*maxSess, *poolSize, *poolPar); err != nil {
+		log.Fatal(err)
+	}
 	if *tcp != "" {
 		if err := api.CheckLoopback(*tcp); err != nil {
 			log.Fatal(err)
 		}
 	}
+	lock, err := lockState(*state)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer lock.Close()
 	m, err := vm.NewManager(vm.Config{
 		Firecracker: *fcBin, Jailer: *jailer, Kernel: *kernel, BaseRootfs: *rootfs, StateDir: *state,
 		MaxVMs: *maxSess + *poolSize + *poolPar + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
@@ -62,26 +70,32 @@ func main() {
 		log.Fatal(err)
 	}
 	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm}
-	if !l.HasTemplate(*tmpl) {
+	if t, err := m.LoadTemplate(*tmpl); err != nil {
 		log.Printf("building template %q from a cold boot", *tmpl)
 		if err := buildTemplate(m, *tmpl); err != nil {
 			log.Fatal(err)
 		}
-	} else if *record {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := recordWorkingSet(ctx, m, *tmpl)
-		cancel()
-		if err != nil {
-			log.Fatal(err)
+	} else {
+		if err := sameSize(t, m.Config()); err != nil {
+			log.Fatalf("%v; restart with those flags or pick another -template", err)
+		}
+		// A failed record after the template was published leaves no
+		// working set, and -prefetch would then silently prefetch nothing.
+		if *record || (*prefetch && t.WorkingSet == 0) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			err := recordWorkingSet(ctx, m, *tmpl)
+			cancel()
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 	}
-	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize,
-		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	h := api.Handler(svc, func() any { return m.Templates() })
 
+	// Bind before the service starts filling its pool, so a bad address
+	// exits before any microVM exists.
 	if err := os.MkdirAll(filepath.Dir(*sock), 0o700); err != nil {
 		log.Fatal(err)
 	}
@@ -92,25 +106,29 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	errc := make(chan error, 2)
-	go func() { errc <- api.Serve(ctx, ul, h) }()
-	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
+	ls := []net.Listener{ul}
+	var tl net.Listener
 	if *tcp != "" {
-		tl, err := net.Listen("tcp", *tcp)
-		if err != nil {
+		if tl, err = net.Listen("tcp", *tcp); err != nil {
 			log.Fatal(err)
 		}
-		go func() { errc <- api.Serve(ctx, tl, h) }()
+		ls = append(ls, tl)
+	}
+	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize,
+		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess})
+	h := api.Handler(svc, func() any { return m.Templates() })
+	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
+	if tl != nil {
 		log.Printf("serving on tcp:%s", tl.Addr())
 	}
-	select {
-	case <-ctx.Done():
-	case err := <-errc:
+	// Serve returns once in-flight requests have finished (or its grace
+	// period ran out), so Close does not destroy sessions under them.
+	// Closing the Unix listener also removes the socket file.
+	if err := api.Serve(ctx, h, ls...); err != nil {
 		log.Printf("serve: %v", err)
 	}
 	log.Printf("shutting down: destroying sessions and pool")
 	svc.Close()
-	_ = os.Remove(*sock)
 	if n := m.InUse(); n != 0 {
 		log.Printf("warning: %d microVMs still allocated", n)
 	}

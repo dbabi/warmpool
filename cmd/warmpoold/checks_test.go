@@ -1,0 +1,51 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestCheckCounts(t *testing.T) {
+	for _, ok := range [][3]int{{16, 4, 2}, {1, 0, 1}} {
+		if err := checkCounts(ok[0], ok[1], ok[2]); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+	for _, bad := range [][3]int{{0, 4, 2}, {-1, 4, 2}, {16, -1, 2}, {16, 4, 0}, {16, 0, -1}} {
+		if err := checkCounts(bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+func TestLockStateWaitsForHolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state") // lockState creates it
+	first, err := lockState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan *os.File, 1)
+	go func() {
+		f, err := lockState(dir)
+		if err != nil {
+			t.Error(err)
+		}
+		second <- f
+	}()
+	select {
+	case <-second:
+		t.Fatal("second lock taken while the first was held")
+	case <-time.After(100 * time.Millisecond):
+	}
+	first.Close()
+	select {
+	case f := <-second:
+		f.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("second lock not taken after the first was released")
+	}
+}
