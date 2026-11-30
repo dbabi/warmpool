@@ -27,6 +27,91 @@ type Config struct {
 	// the first hit of a burst and is not extended by later hits. A hit
 	// that empties the pool, and any miss, refill at once.
 	RefillDelay time.Duration
+	// Shared, if set, replaces Concurrency and RefillDelay: every pool
+	// that has it shares one cap on Creates in flight and one hold, so a
+	// refill of one pool does not run beside an item just claimed from
+	// another. A pool that missed, or whose hit emptied it, still refills
+	// at once, past the hold, until it is full again.
+	Shared *Shared
+}
+
+// Shared is one refill cap and one refill hold across pools (Config.Shared).
+type Shared struct {
+	delay time.Duration
+	slots chan struct{}
+
+	mu    sync.Mutex
+	till  time.Time
+	pools map[*func()]struct{}
+}
+
+// NewShared returns a cap of concurrency Creates in flight (at least 1)
+// and a hold of refillDelay after a hit, for pools to share.
+func NewShared(concurrency int, refillDelay time.Duration) *Shared {
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	return &Shared{delay: refillDelay, slots: make(chan struct{}, concurrency), pools: map[*func()]struct{}{}}
+}
+
+func (s *Shared) join(kick *func()) {
+	s.mu.Lock()
+	s.pools[kick] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *Shared) leave(kick *func()) {
+	s.mu.Lock()
+	delete(s.pools, kick)
+	s.mu.Unlock()
+}
+
+// kickAll wakes every pool, which re-checks the hold and the free slots.
+func (s *Shared) kickAll() {
+	s.mu.Lock()
+	kicks := make([]func(), 0, len(s.pools))
+	for k := range s.pools {
+		kicks = append(kicks, *k)
+	}
+	s.mu.Unlock()
+	for _, k := range kicks {
+		k()
+	}
+}
+
+func (s *Shared) take() bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Shared) give() {
+	<-s.slots
+	s.kickAll()
+}
+
+// arm starts the hold at the first hit of a burst; later hits inside it do
+// not extend it.
+func (s *Shared) arm(now time.Time) {
+	if s.delay <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now.Before(s.till) {
+		return
+	}
+	s.till = now.Add(s.delay)
+	time.AfterFunc(s.delay, s.kickAll)
+}
+
+func (s *Shared) holdTill() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.till
 }
 
 // Stats is a snapshot of pool counters.
@@ -55,7 +140,9 @@ type Pool[T any] struct {
 	backoff  time.Duration
 	retryAt  time.Time
 	holdTill time.Time
+	exempt   bool // with Shared: missed or emptied, so refill past the hold until full
 	stats    Stats
+	kickFn   func()
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -77,6 +164,10 @@ func New[T any](f Factory[T], cfg Config) *Pool[T] {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Pool[T]{f: f, cfg: cfg, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
 	p.stats.Target = cfg.Target
+	p.kickFn = p.kick
+	if cfg.Shared != nil {
+		cfg.Shared.join(&p.kickFn)
+	}
 	p.wg.Add(1)
 	go p.loop()
 	p.kick()
@@ -102,6 +193,7 @@ func (p *Pool[T]) TryGet() (item T, ok bool, err error) {
 	if len(p.ready) == 0 {
 		p.stats.Misses++
 		p.holdTill = time.Time{}
+		p.exempt = true
 		p.mu.Unlock()
 		p.kick()
 		return item, false, nil
@@ -116,6 +208,15 @@ func (p *Pool[T]) TryGet() (item T, ok bool, err error) {
 	// longer than RefillDelay after the first hit of a burst: re-arming on
 	// every hit would let steady claims drain the pool.
 	now := time.Now()
+	if sh := p.cfg.Shared; sh != nil {
+		p.exempt = len(p.ready) == 0
+		p.mu.Unlock()
+		if !p.exempt {
+			sh.arm(now)
+		}
+		p.kick()
+		return item, true, nil
+	}
 	if d := p.cfg.RefillDelay; d > 0 && len(p.ready) > 0 {
 		if !now.Before(p.holdTill) {
 			p.holdTill = now.Add(d)
@@ -208,13 +309,30 @@ func (p *Pool[T]) fill() time.Duration {
 	if now.Before(p.retryAt) {
 		return p.retryAt.Sub(now)
 	}
-	if now.Before(p.holdTill) {
-		return p.holdTill.Sub(now)
+	hold := p.holdTill
+	if sh := p.cfg.Shared; sh != nil {
+		hold = time.Time{}
+		if !p.exempt {
+			hold = sh.holdTill()
+		}
 	}
-	for len(p.ready)+p.inflight < p.cfg.Target && p.inflight < p.cfg.Concurrency {
+	if now.Before(hold) {
+		return hold.Sub(now)
+	}
+	for len(p.ready)+p.inflight < p.cfg.Target {
+		if sh := p.cfg.Shared; sh != nil {
+			if !sh.take() {
+				break // give() kicks every pool when a slot frees
+			}
+		} else if p.inflight >= p.cfg.Concurrency {
+			break
+		}
 		p.inflight++
 		p.wg.Add(1)
 		go p.create()
+	}
+	if len(p.ready)+p.inflight >= p.cfg.Target {
+		p.exempt = false
 	}
 	return 0
 }
@@ -222,6 +340,9 @@ func (p *Pool[T]) fill() time.Duration {
 func (p *Pool[T]) create() {
 	defer p.wg.Done()
 	item, err := p.f.Create(p.ctx)
+	if sh := p.cfg.Shared; sh != nil {
+		defer sh.give()
+	}
 	p.mu.Lock()
 	p.inflight--
 	if err != nil {
@@ -258,6 +379,9 @@ func (p *Pool[T]) Close() {
 	}
 	p.closed = true
 	p.mu.Unlock()
+	if p.cfg.Shared != nil {
+		p.cfg.Shared.leave(&p.kickFn)
+	}
 	p.cancel()
 	p.wg.Wait()
 	p.mu.Lock()

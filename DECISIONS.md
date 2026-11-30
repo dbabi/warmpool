@@ -399,3 +399,13 @@ template's. `warmpool isolation` counts the VMs of every pool, or its teardown c
 fail once a second pool holds VMs. This step keeps fixed targets, one refill hold and
 concurrency cap per pool, and a VM cap that adds up every pool. A shared refill cap and
 hold, demand-driven targets and one VM budget are the next steps of #8.
+
+**Pools share one refill cap and one hold (#8, step 2).** With `-pools`, `-pool-concurrency`
+caps restores in flight across all pools, and `-refill-delay` holds every pool's refills
+after a hit in any of them. So one template's refill does not run beside a VM just claimed
+from another: a refill with `-prewarm` runs guest code for about 0.5 s. A pool that missed,
+or whose hit emptied it, still refills at once, past the hold, until it is full again; the
+one pool had that rule before. With no `-pools`, the one pool keeps its own cap and hold,
+on the same code path as before. A freed slot wakes every pool, and the first to run takes
+it. No pool has priority yet; the demand-driven targets of step 3 decide how much each pool
+asks for.
