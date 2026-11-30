@@ -386,8 +386,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, service.ErrBadRequest), errors.As(err, &re):
 		code = http.StatusBadRequest
-	case errors.Is(err, service.ErrTooMany), errors.Is(err, service.ErrShuttingDown),
-		errors.Is(err, vm.ErrNoSlots), errors.Is(err, pool.ErrClosed):
+	case errors.Is(err, service.ErrTooMany), errors.Is(err, vm.ErrNoSlots):
+		// Full: a session or a VM may free up soon.
+		code = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "1")
+	case errors.Is(err, service.ErrShuttingDown), errors.Is(err, pool.ErrClosed):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout

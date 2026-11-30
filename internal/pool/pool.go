@@ -123,10 +123,15 @@ type Stats struct {
 	Misses   uint64 `json:"misses"`
 	Created  uint64 `json:"created"`
 	Failed   uint64 `json:"failed"`
+	Evicted  uint64 `json:"evicted"`
 }
 
 // ErrClosed is returned by Get after Close.
 var ErrClosed = errors.New("pool: closed")
+
+// ErrDefer from a Factory's Create means "not now": the pool tries again
+// after MinBackoff, without counting a failure or backing off further.
+var ErrDefer = errors.New("pool: create deferred")
 
 // Pool is safe for concurrent use.
 type Pool[T any] struct {
@@ -348,6 +353,12 @@ func (p *Pool[T]) create() {
 	}
 	p.mu.Lock()
 	p.inflight--
+	if errors.Is(err, ErrDefer) {
+		p.retryAt = time.Now().Add(p.cfg.MinBackoff)
+		p.mu.Unlock()
+		p.kick()
+		return
+	}
 	if err != nil {
 		p.stats.Failed++
 		if p.backoff == 0 {
@@ -406,6 +417,25 @@ func (p *Pool[T]) SetTarget(n int) {
 		p.f.Destroy(it)
 	}
 	p.kick()
+}
+
+// Evict takes the oldest ready item out for the caller to destroy, as a
+// claim would, without counting a hit. The pool refills as after a hit.
+func (p *Pool[T]) Evict() (item T, ok bool) {
+	p.mu.Lock()
+	if p.closed || len(p.ready) == 0 {
+		p.mu.Unlock()
+		return item, false
+	}
+	item = p.ready[0]
+	var zero T
+	p.ready[0] = zero
+	p.ready = p.ready[1:]
+	p.readyAt = p.readyAt[1:]
+	p.stats.Evicted++
+	p.mu.Unlock()
+	p.kick()
+	return item, true
 }
 
 // Oldest is how long the oldest ready item has waited (0 with none).

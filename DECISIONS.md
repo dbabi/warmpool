@@ -485,3 +485,19 @@ checks every quarter of the shorter of `-pool-idle` and `-pool-forget`. It decid
 the pools' lock and destroys VMs outside it, so a create never waits for a teardown.
 Without `-pool-auto` nothing here runs, and the targets stay fixed. Taking another
 template's idle pool VM when no slot is free, and queueing creates, are step 4.
+
+**One VM budget, eviction, and admission in arrival order (#8, step 4).** `-max-vms` is one
+budget for sessions and every pool. A session's VM, a pool VM (ready or being made) and a
+create's restore each hold one unit. The default is `-max-sessions`, plus every pool's
+target (or `-pool-total`), plus `-pool-concurrency`. So with none of the new flags no
+create or refill ever waits for a unit, as before. warmpoold's microVM cap is one more
+than the budget, because a working-set recording runs outside it.
+- A create that finds no free unit first takes the oldest idle pool VM of another template.
+  With `-pool-auto`, that pool's target also drops by one. A pool hit brings its own unit.
+- A refill takes a unit only when one is free and no create is waiting, so creates come
+  first. A refill that cannot get one returns `pool.ErrDefer`: the pool tries again in
+  50 ms, without counting a failure or backing off further.
+- Session places (`-max-sessions`) and units are each handed out first come, first served.
+  With `-admit-wait`, a create waits up to that long in total for both, then gets
+  `ErrTooMany`. With the default 0 it is refused at once, as before.
+- Every full 503 (`ErrTooMany`, `vm.ErrNoSlots`) carries `Retry-After: 1`.
