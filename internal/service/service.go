@@ -183,11 +183,6 @@ func New(l Launcher, cfg Config) *Service {
 	if cfg.DefaultTemplate != "" {
 		targets[cfg.DefaultTemplate] = cfg.PoolSize
 	}
-	for name, n := range targets {
-		if n > 0 {
-			s.pools[name] = pool.New[Machine](poolFactory{l, name, cfg.CreateTimeout},
-				pool.Config{Target: n, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
-
 	// With more than one pool, one refill cap and one hold cover them all,
 	// so one template's refill does not compete with a VM just claimed from
 	// another. A lone pool keeps its own, as before #8.
