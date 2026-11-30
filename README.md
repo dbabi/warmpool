@@ -224,6 +224,10 @@ scripts/bench-matrix.sh results/latency-new 100 10 cold restore-uffd-ws warm-bes
 scripts/isolation-run.sh results/isolation/run 8
 ```
 
+With `-prewarm` (and working-set recording), warmpoold runs fixed warm-up commands inside
+the `-template` template. For a template saved from a session, those run in the session's
+own state, with host time bounds; see DECISIONS.md, "Prewarm".
+
 On x86_64 use the `-x86_64` release and `firecracker-ci/v1.15/x86_64/vmlinux-6.1.*`;
 `setup-host.sh` picks the build that matches `uname -m`. CI's `kvm` job does exactly this on
 GitHub's `ubuntu-24.04` runner (nested KVM, x86_64), with every input pinned by SHA-256
