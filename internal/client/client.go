@@ -106,7 +106,7 @@ func (c *Client) Exec(ctx context.Context, id string, r service.ExecRequest) (*s
 
 // Sh runs a shell command and returns stdout, failing on a nonzero exit.
 func (c *Client) Sh(ctx context.Context, id, script string) (string, error) {
-	r, err := c.Exec(ctx, id, service.ExecRequest{Argv: []string{"sh", "-c", script}, TimeoutMS: 30000})
+	r, err := c.Exec(ctx, id, service.ExecRequest{Argv: []string{"sh", "-c", script}, TimeoutMS: 120000})
 	if err != nil {
 		return "", err
 	}

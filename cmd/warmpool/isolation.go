@@ -53,6 +53,7 @@ func isolation(args []string) error {
 	out := fs.String("out", "", "output path prefix (writes .json and .txt)")
 	hostIP := fs.String("host-ip", "", "an address of the warmpoold host outside the sessions' netns (probe target)")
 	stateDir := fs.String("state", "/srv/warmpool/state", "warmpoold state dir (for leak checks)")
+	par := fs.Int("par", 2, "sessions probed at once")
 	_ = fs.Parse(args)
 	c := client.New(*addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -90,14 +91,22 @@ func isolation(args []string) error {
 	}
 	rep.add("concurrent-create", true, "%d sessions created concurrently, sources %v", *n, srcs)
 
-	// each runs f for every session in parallel and collects outputs.
+	// each runs f for every session, -par at a time, and collects outputs.
+	// All sessions stay alive throughout; only the probes are throttled, so
+	// a contended host does not turn isolation checks into timeouts.
+	sem := make(chan struct{}, *par)
 	each := func(f func(i int, s *service.Session) (string, error)) ([]string, error) {
 		outs := make([]string, *n)
 		errs := make([]error, *n)
 		var wg sync.WaitGroup
 		for i, s := range sessions {
 			wg.Add(1)
-			go func() { defer wg.Done(); outs[i], errs[i] = f(i, s) }()
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				outs[i], errs[i] = f(i, s)
+			}()
 		}
 		wg.Wait()
 		for i, err := range errs {
