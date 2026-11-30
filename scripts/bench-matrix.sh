@@ -21,16 +21,28 @@ case "$out" in "$PWD"/*) ;; *) echo "out dir must be inside the repo (shared wit
 
 # with_timeout SECONDS CMD...: macOS has no timeout(1), and limactl ignores
 # SIGALRM, so a watchdog SIGKILLs the command (an ssh into a dead VM hangs).
+# The watchdog also kills it early when Lima logs that the VM died.
+HA_LOG=~/.lima/warmpool/ha.stderr.log
 with_timeout() {
 	local t=$1
 	shift
 	"$@" &
 	local pid=$!
-	(sleep "$t" && kill -9 "$pid" 2>/dev/null) &
+	local from
+	from=$(( $(wc -c < "$HA_LOG" 2>/dev/null || echo 0) + 1 ))
+	(
+		for _ in $(seq $(( t / 5 ))); do
+			sleep 5
+			kill -0 "$pid" 2>/dev/null || exit 0
+			if tail -c +"$from" "$HA_LOG" 2>/dev/null | grep -q "no longer live"; then
+				break
+			fi
+		done
+		kill -9 "$pid" 2>/dev/null
+	) 2>/dev/null &
 	local dog=$!
 	local rc=0
-	wait "$pid" || rc=$?
-	pkill -P "$dog" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || rc=$?
 	kill "$dog" 2>/dev/null || true
 	wait "$dog" 2>/dev/null || true
 	return "$rc"
