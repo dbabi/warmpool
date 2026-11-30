@@ -2,7 +2,7 @@
 # Offline tests for the Mac-side scripts (bench-matrix.sh, isolation-run.sh),
 # build.sh's daemon guard and template cleanup, and vm.sh's repo path. The
 # scripts run from a scratch copy of the repo reached through a symlink, with
-# stub limactl, memory_pressure, pgrep and go first on PATH, stub
+# stub limactl, memory_pressure, pgrep, go and sleep first on PATH, stub
 # scripts/vm.sh and scripts/build-rootfs.sh, and HOME in the scratch dir, so
 # nothing touches Lima, a VM or the network. The copy is a git repo with
 # results/ committed, as this one is.
@@ -13,8 +13,8 @@ t=$(mktemp -d /tmp/warmpool-test.XXXXXX)
 trap 'rm -rf "$t"' EXIT
 t=$(cd -P "$t" && pwd -P)
 repo=$t/real/repo # physical path; the scripts run from $t/link/repo
-st=$t/state       # stub state: instances, up, crash-next, daemon, calls
-mkdir -p "$t/bin" "$t/buildbin" "$repo/scripts" "$repo/bin/linux" "$st" \
+st=$t/state       # stub state: instances, up, crash-next, low-mem, meta.json, daemon, calls
+mkdir -p "$t/bin" "$t/buildbin" "$t/fastbin" "$repo/scripts" "$repo/bin/linux" "$st" \
 	"$t/home/.lima/warmpool" "$t/home/Library/Logs/DiagnosticReports"
 ln -s "$t/real" "$t/link"
 cp "$src"/scripts/{bench-matrix,isolation-run,build}.sh "$repo/scripts/"
@@ -33,7 +33,18 @@ start) touch "$T/up"; echo 5001 > "$HOME/.lima/warmpool/vz.pid" ;;
 *) exit 1 ;;
 esac
 EOF
-printf '#!/bin/sh\necho "System-wide memory free percentage: 80%%"\n' > "$t/bin/memory_pressure"
+cat > "$t/bin/memory_pressure" <<'EOF'
+#!/bin/sh
+echo "memory_pressure $*" >> "$T/calls"
+free=80
+if [ -f "$T/low-mem" ]; then # one low reading
+	rm -f "$T/low-mem"
+	free=10
+fi
+echo "System-wide memory free percentage: $free%"
+EOF
+# shellcheck disable=SC2016 # expands in the stub
+printf '#!/bin/sh\necho "sleep $*" >> "$T/calls"\n' > "$t/fastbin/sleep" # only where a run must not wait
 # shellcheck disable=SC2016 # expands in the stub
 printf '#!/bin/sh\n[ -f "$T/daemon" ]\n' > "$t/buildbin/pgrep" # warmpoold "is running"
 # shellcheck disable=SC2016 # expands in the stub
@@ -62,9 +73,15 @@ case " $* " in
 *" summarize "*)
 	while [ "$1" != -out ]; do shift; done
 	echo '{"summary":{"ready_to_first_exec_ms":{"p50_ms":1,"p99_ms":1,"n":1}}}' > "$2" ;;
+*" cat /srv/warmpool/state/templates/base/meta.json "*)
+	cat "$T/meta.json" ;;
 esac
 EOF
-chmod +x "$t/bin/"* "$t/buildbin/"* "$repo/scripts/vm.sh" "$repo/scripts/build-rootfs.sh"
+chmod +x "$t/bin/"* "$t/buildbin/"* "$t/fastbin/"* "$repo/scripts/vm.sh" "$repo/scripts/build-rootfs.sh"
+meta() { # created working_set_pages: the meta.json of base in the stub VM
+	printf '{\n  "name": "base",\n  "created": "%s",\n  "source": "boot",\n  "working_set_pages": %s\n}\n' "$1" "$2" > "$st/meta.json"
+}
+meta 2026-11-30T06:39:50.582149258Z 9
 export PATH="$t/bin:$PATH" HOME="$t/home" T="$st" LOAD_MAX=100000
 [ "$(command -v limactl)" = "$t/bin/limactl" ] || { echo "stub limactl is not first on PATH" >&2; exit 1; }
 
@@ -125,6 +142,17 @@ run isolation-run.sh results/iso 2
 check "isolation-run: runs" [ "$rc" = 0 ]
 check "isolation-run: -out is the physical path" has "-out $repo/results/iso " "$st/calls"
 
+# A stopped VM, and too little free memory at first (BRIEF rule 3).
+rm -f "$st/up"
+touch "$st/low-mem"
+: > "$st/calls"
+PATH="$t/fastbin:$PATH" run isolation-run.sh results/iso 2
+check "isolation-run: starts a stopped VM" [ "$rc" = 0 ]
+check "isolation-run: waits for 25% free memory, then starts the VM" \
+	[ "$(grep -E '^(memory_pressure|sleep|limactl start)' "$st/calls" | tr '\n' ,)" = \
+		"memory_pressure -Q,sleep 10,memory_pressure -Q,limactl start warmpool --tty=false," ]
+: > "$st/calls" # the checks below look for their own calls
+
 rm -f "$st/up"
 m=$repo/results/m
 run bench-matrix.sh results/m 2 1 cold
@@ -134,6 +162,8 @@ check "bench-matrix: logs a VM stopped at start" has "VM not running at start" "
 check "bench-matrix: does not count it as a crash" has "crashes: 0"
 check "bench-matrix: paths given to the VM are physical" has "-out $m/cold/chunk-0" "$st/calls"
 check "bench-matrix: the chunk records its build" has "build: " "$m/cold/chunk-0.env"
+check "bench-matrix: the chunk records its template" \
+	grep -qx "template: created=2026-11-30T06:39:50.582149258Z working_set_pages=9" "$m/cold/chunk-0.env"
 
 n=$(benches)
 run bench-matrix.sh results/m 2 1 cold
@@ -161,29 +191,50 @@ check "crash: cites this VM's report, not another VM's or an old one" \
 check "crash: the chunk is rerun" [ -f "$c/cold/chunk-0.csv" ]
 
 # Provenance. Runs add to out dirs under results/, which is committed: that
-# must not make the source -dirty. A change to the source must.
+# must not make the source -dirty. A change to the source must. Each run
+# adds one chunk of one iteration.
 p=$repo/results/p
-run bench-matrix.sh results/p 2 1 cold
+run bench-matrix.sh results/p 1 1 cold
 repo_git add results
 repo_git commit -qm results
 sha=$(repo_git rev-parse --short HEAD)
-run bench-matrix.sh results/p 4 1 cold
+run bench-matrix.sh results/p 2 1 cold
 check "provenance: runs into a committed out dir" [ "$rc" = 0 ]
 check "provenance: ENV.txt names the commit, clean" [ "$(grep '^commit: ' "$p/ENV.txt" | tail -1)" = "commit: $sha" ]
 check "provenance: the new chunk names the commit, clean" grep -qx "source: $sha" "$p/cold/chunk-1.env"
-run bench-matrix.sh results/p 6 1 cold
+run bench-matrix.sh results/p 3 1 cold
 check "provenance: uncommitted results are not -dirty" grep -qx "source: $sha" "$p/cold/chunk-2.env"
 echo v2 > "$repo/src.txt"
-run bench-matrix.sh results/p 8 1 cold
+run bench-matrix.sh results/p 4 1 cold
 check "provenance: a source change is -dirty" grep -qx "source: $sha-dirty" "$p/cold/chunk-3.env"
 check "provenance: ENV.txt says so too" [ "$(grep '^commit: ' "$p/ENV.txt" | tail -1)" = "commit: $sha-dirty" ]
 
-# build.sh and the templates in its state dir: two built from a cold boot
-# (indented and compact JSON) and one saved from a session.
+# Same binaries, but warmpoold rebuilt base (build.sh deleted it) or
+# re-recorded its working set: the next chunk would mix two snapshots.
+n=$(benches)
+meta 2026-11-30T07:00:00.000000001Z 9
+run bench-matrix.sh results/p 5 1 cold
+check "rebuilt template: exits 1" [ "$rc" = 1 ]
+check "rebuilt template: says why" has "the template is not chunk 0's"
+check "rebuilt template: runs no chunk" [ "$(benches)" = "$n" ]
+check "rebuilt template: stops the daemon" has "daemon still running" <(tail -n 1 "$st/calls")
+meta 2026-11-30T06:39:50.582149258Z 10
+run bench-matrix.sh results/p 5 1 cold
+check "re-recorded working set: exits 1" [ "$rc" = 1 ]
+check "re-recorded working set: runs no chunk" [ "$(benches)" = "$n" ]
+rm "$st/meta.json"
+run bench-matrix.sh results/q 1 1 cold
+check "unreadable template: exits 1" [ "$rc" = 1 ]
+check "unreadable template: no chunk runs on an unknown template" [ "$(benches)" = "$n" ]
+meta 2026-11-30T06:39:50.582149258Z 9
+
+# build.sh and the templates in its state dir: base, built from a cold boot;
+# coldpy, a client's snapshot of a cold-mode session, which says "boot" too
+# (compact JSON); and py, saved from a session restored from a template.
 tpl=$t/wpstate/templates
-mkdir -p "$tpl/base" "$tpl/nobti" "$tpl/py"
+mkdir -p "$tpl/base" "$tpl/coldpy" "$tpl/py"
 printf '{\n  "name": "base",\n  "source": "boot",\n  "working_set_pages": 9\n}\n' > "$tpl/base/meta.json"
-printf '{"name":"nobti","source":"boot"}' > "$tpl/nobti/meta.json"
+printf '{"name":"coldpy","source":"boot"}' > "$tpl/coldpy/meta.json"
 printf '{\n  "name": "py",\n  "source": "session 0a1b from base"\n}\n' > "$tpl/py/meta.json"
 build() {
 	rc=0
@@ -199,13 +250,18 @@ rm "$st/daemon"
 build
 check "build.sh: runs" [ "$rc" = 0 ]
 check "build.sh: builds the binaries and the rootfs" has "build-rootfs.sh /opt/warmpool/alpine.tgz" "$st/calls"
-check "build.sh: deletes a template built from a cold boot" [ ! -e "$tpl/base" ]
-check "build.sh: also in compact JSON" [ ! -e "$tpl/nobti" ]
-check "build.sh: names each template it deletes" has "removed template base"
-check "build.sh: names each template it deletes (2)" has "removed template nobti"
+check "build.sh: deletes base, built from a cold boot" [ ! -e "$tpl/base" ]
+check "build.sh: says so" has "removed template base"
+check "build.sh: keeps any other template, also one that says boot" [ -f "$tpl/coldpy/meta.json" ]
+check "build.sh: warns that it holds the old agent (compact JSON)" \
+	has "warning: kept template coldpy (source: boot): it holds the old agent and rootfs"
 check "build.sh: keeps a template saved from a session" [ -f "$tpl/py/meta.json" ]
 check "build.sh: warns that the kept template holds the old agent" \
 	has "warning: kept template py (source: session 0a1b from base): it holds the old agent and rootfs"
+mkdir "$tpl/base"
+printf '{\n  "name": "base",\n  "source": "session 0a1c from py"\n}\n' > "$tpl/base/meta.json"
+build
+check "build.sh: keeps a base saved from a session" [ -f "$tpl/base/meta.json" ]
 
 [ "$fails" = 0 ] || { echo "$fails failed" >&2; exit 1; }
 echo "all passed"

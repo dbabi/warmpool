@@ -16,6 +16,8 @@ limactl list -q 2>/dev/null | grep -x warmpool > /dev/null ||
 for try in 1 2 3; do
 	if ! limactl shell warmpool true 2>/dev/null; then
 		limactl stop -f warmpool > /dev/null 2>&1 || true
+		# BRIEF rule 3: start the VM only with at least 25% of memory free.
+		until [ "$(memory_pressure -Q | awk '/percentage/{print $5+0}')" -ge 25 ]; do sleep 10; done
 		limactl start warmpool --tty=false > /dev/null 2>&1
 	fi
 	# shellcheck disable=SC2016 # expands in the VM

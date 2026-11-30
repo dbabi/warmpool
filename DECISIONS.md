@@ -136,3 +136,24 @@ guests run. It hit this VM three times and other workflows' nested VMs too
 virtual-EL2 emulation rejects (BTYPE from BTI is the leading suspect). Experiment: boot guests
 with `arm64.nobti arm64.nopauth` and compare crash-free time under the same stress
 (`scripts/hvf-stress.sh`).
+
+## 2026-11-30
+
+**A rebuild deletes only the `base` template.** Templates hold a snapshot of the agent and
+rootfs they were built from, and warmpoold reuses any template it finds. So
+`scripts/build.sh` deletes `base`, warmpoold's default `-template`, when its meta.json says
+`"source": "boot"`; warmpoold builds it again from the new image on its next start. Every
+other template stays, with a warning that it holds the old agent and rootfs. The source
+field cannot tell warmpoold's own builds from a client's state: a client's snapshot of a
+cold-mode session also says `"boot"`, and that state cannot be rebuilt. A template built
+with another `-template` is deleted by hand.
+
+**Bench chunks record their template, and a resume needs chunk 0's.** Rebuilding `base`
+from the same binaries gives a new snapshot, and claim latency differs between such
+snapshots by up to 2x (`results/template-variance-2026-11-30`: ready p50 184, 100 and
+107 ms). So once warmpoold has started, `scripts/bench-matrix.sh` writes the template's
+`created` time and `working_set_pages` from meta.json into `chunk-k.env`. If they differ
+from chunk 0's, it stops the daemon and exits before the bench, because merging would mix
+two snapshots. Cold chunks are checked too: build.sh rebuilds the rootfs and `base`
+together. Out dirs from before this change have no template line, so no chunk can be
+added to them.
