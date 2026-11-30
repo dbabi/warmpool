@@ -400,6 +400,69 @@ func TestSnapshotIsExclusive(t *testing.T) {
 	}
 }
 
+// A Snapshot waits for the session's in-flight ops, but while it waits new
+// ops (Get, say) must still start, and it must give up when its context ends
+// or Destroy starts. A blocked RWMutex.Lock does neither.
+func TestSnapshotWaitIsBounded(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := sess.m.(*fakeMachine)
+	m.callDelay = time.Hour
+	recv := func(c chan error, what string) error {
+		t.Helper()
+		select {
+		case err := <-c:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: blocked", what)
+			return nil
+		}
+	}
+	execErr := make(chan error, 1)
+	go func() {
+		_, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"sleep"}})
+		execErr <- err
+	}()
+	waitFor(t, "exec in flight", func() bool { return m.calls.Load() == 1 })
+
+	snapErr := make(chan error, 1)
+	sctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	go func() { snapErr <- s.Snapshot(sctx, sess.ID, "snap") }()
+	time.Sleep(20 * time.Millisecond) // the Snapshot is waiting by now
+	got := make(chan error, 1)
+	go func() {
+		_, err := s.Get(sess.ID)
+		got <- err
+	}()
+	if err := recv(got, "Get behind a waiting Snapshot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := recv(snapErr, "Snapshot past its deadline"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	if m.calls.Load() != 1 || m.overlaps.Load() != 0 || l.HasTemplate("snap") {
+		t.Fatal("the Snapshot must give up while the exec runs, not run alongside it")
+	}
+
+	go func() { snapErr <- s.Snapshot(ctx, sess.ID, "snap") }()
+	time.Sleep(20 * time.Millisecond)
+	if err := s.Destroy(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []chan error{snapErr, execErr} {
+		if err := recv(c, "op after Destroy"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("want ErrNotFound, got %v", err)
+		}
+	}
+}
+
 // A session being torn down still holds its VM's slot, so it counts
 // against MaxSessions until Destroy returns.
 func TestMaxSessionsCountsTeardowns(t *testing.T) {
@@ -436,6 +499,7 @@ func TestCloseWaitsForPendingWork(t *testing.T) {
 		l.destroyGate = make(chan struct{})
 		s := New(l, Config{DefaultTemplate: "base"})
 		ctx := context.Background()
+		created := make(chan error, 2)
 		if pending == "destroy" {
 			sess, err := s.Create(ctx, "", ModeCold)
 			if err != nil {
@@ -444,8 +508,12 @@ func TestCloseWaitsForPendingWork(t *testing.T) {
 			go func() { _ = s.Destroy(sess.ID) }()
 		} else {
 			l.failInit = true // the cold Create destroys its VM at the gate
-			go func() { _, _ = s.Create(ctx, "", ModeCold) }()
-			go func() { _, _ = s.Create(ctx, "", ModeRestore) }()
+			for _, mode := range []Mode{ModeCold, ModeRestore} {
+				go func() {
+					_, err := s.Create(ctx, "", mode)
+					created <- err
+				}()
+			}
 		}
 		waitFor(t, pending+" in progress", func() bool {
 			s.mu.Lock()
@@ -459,6 +527,7 @@ func TestCloseWaitsForPendingWork(t *testing.T) {
 			t.Fatalf("%s: Close returned while a VM was being torn down", pending)
 		case <-time.After(50 * time.Millisecond):
 		}
+		waitFor(t, "Close to cancel pending work", func() bool { return s.ctx.Err() != nil })
 		close(l.destroyGate)
 		select {
 		case <-closed:
@@ -467,6 +536,16 @@ func TestCloseWaitsForPendingWork(t *testing.T) {
 		}
 		if n := l.live.Load(); n != 0 {
 			t.Fatalf("%s: %d machines leaked", pending, n)
+		}
+		if pending == "create" {
+			// Close cut one short in Restore and one in its cleanup after a
+			// failed Init. Both report the shutdown (503), not a raw
+			// cancellation (500).
+			for i := 0; i < 2; i++ {
+				if err := <-created; !errors.Is(err, ErrShuttingDown) {
+					t.Fatalf("pending Create: want ErrShuttingDown, got %v", err)
+				}
+			}
 		}
 	}
 }

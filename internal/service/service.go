@@ -219,17 +219,17 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 	start := time.Now()
 	m, src, err := s.obtain(ctx, template, mode)
 	if err != nil {
-		return nil, err
+		return nil, s.shutdownErr(err)
 	}
 	if src != SourceCold {
 		if err := m.Resume(ctx); err != nil {
 			_ = m.Destroy()
-			return nil, fmt.Errorf("resume: %w", err)
+			return nil, s.shutdownErr(fmt.Errorf("resume: %w", err))
 		}
 	}
 	if err := m.Init(ctx); err != nil {
 		_ = m.Destroy()
-		return nil, fmt.Errorf("init: %w", err)
+		return nil, s.shutdownErr(fmt.Errorf("init: %w", err))
 	}
 	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m}
 	sess.ctx, sess.cancel = context.WithCancel(s.ctx)
@@ -246,6 +246,16 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 	s.sessions[sess.ID] = sess
 	s.mu.Unlock()
 	return sess, nil
+}
+
+// shutdownErr reports a failed Create as ErrShuttingDown once Close has
+// begun: Close cuts pending Creates short, and their callers should see the
+// shutdown, not the cancellation (or whatever error it caused).
+func (s *Service) shutdownErr(err error) error {
+	if s.ctx.Err() != nil {
+		return fmt.Errorf("%w: %v", ErrShuttingDown, err)
+	}
+	return err
 }
 
 func (s *Service) obtain(ctx context.Context, template string, mode Mode) (Machine, Source, error) {
@@ -275,20 +285,26 @@ func (s *Service) get(id string) (*Session, error) {
 	return sess, nil
 }
 
-// with runs f under the session's read lock (write lock if excl). It fails
-// with ErrNotFound if the session was destroyed, or if f failed because
-// Destroy cut it short.
-func (s *Service) with(id string, excl bool, f func(*Session) error) error {
+// with runs f under the session's read lock (write lock if excl; ctx bounds
+// the wait for it). It fails with ErrNotFound if the session was destroyed,
+// or if f failed because Destroy cut it short.
+func (s *Service) with(ctx context.Context, id string, excl bool, f func(*Session) error) error {
 	sess, err := s.get(id)
 	if err != nil {
 		return err
 	}
-	lk := sess.mu.RLocker()
 	if excl {
-		lk = &sess.mu
+		if err := sess.lock(ctx); err != nil {
+			if sess.ctx.Err() != nil {
+				return ErrNotFound
+			}
+			return err
+		}
+		defer sess.mu.Unlock()
+	} else {
+		sess.mu.RLock()
+		defer sess.mu.RUnlock()
 	}
-	lk.Lock()
-	defer lk.Unlock()
 	if sess.ctx.Err() != nil {
 		return ErrNotFound
 	}
@@ -313,11 +329,34 @@ func (sess *Session) opContext(ctx context.Context, d time.Duration) (context.Co
 // forever, reading a FIFO say) and a snapshot.
 const opTimeout = time.Minute
 
+// lockPoll is how often lock retries the write lock.
+const lockPoll = 5 * time.Millisecond
+
+// lock takes the session's write lock. It polls TryLock rather than calling
+// Lock: a waiting Lock stops new ops (Get included) from starting until the
+// ops ahead of it finish, which can take MaxExecTimeout. The price is that
+// a steady stream of overlapping ops can starve it. It gives up when ctx
+// ends, after opTimeout, or when Destroy starts.
+func (sess *Session) lock(ctx context.Context) error {
+	ctx, cancel := sess.opContext(ctx, opTimeout)
+	defer cancel()
+	tick := time.NewTicker(lockPoll)
+	defer tick.Stop()
+	for !sess.mu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("session busy: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+	return nil
+}
+
 // Get returns a copy of a session with its machine info (phases, uffd
 // counters) read now rather than at creation.
 func (s *Service) Get(id string) (*Session, error) {
 	var out *Session
-	err := s.with(id, false, func(sess *Session) error {
+	err := s.with(context.Background(), id, false, func(sess *Session) error {
 		out = &Session{ID: sess.ID, Template: sess.Template, Source: sess.Source, Created: sess.Created,
 			CreateNS: sess.CreateNS, Machine: sess.m.Info()}
 		return nil
@@ -368,7 +407,7 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 		timeout = MaxExecTimeout
 	}
 	var out *ExecResult
-	err := s.with(id, false, func(sess *Session) error {
+	err := s.with(ctx, id, false, func(sess *Session) error {
 		// The guest enforces the timeout; the host deadline is a backstop.
 		cctx, cancel := sess.opContext(ctx, timeout+5*time.Second)
 		defer cancel()
@@ -387,7 +426,7 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 
 // PutFile writes a file in a session.
 func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
-	return s.with(id, false, func(sess *Session) error {
+	return s.with(ctx, id, false, func(sess *Session) error {
 		ctx, cancel := sess.opContext(ctx, opTimeout)
 		defer cancel()
 		_, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
@@ -398,7 +437,7 @@ func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mod
 // GetFile reads a file from a session.
 func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) {
 	var data []byte
-	err := s.with(id, false, func(sess *Session) error {
+	err := s.with(ctx, id, false, func(sess *Session) error {
 		ctx, cancel := sess.opContext(ctx, opTimeout)
 		defer cancel()
 		resp, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpGet, Path: path})
@@ -414,12 +453,13 @@ func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) 
 // Snapshot saves a session as a new template that later sessions can be
 // created from. The session keeps running. It runs alone on the session:
 // Firecracker resets vsock while it saves state, which breaks in-flight
-// calls, and every snapshot of a VM writes the same jail files.
+// calls, and every snapshot of a VM writes the same jail files. It fails if
+// other ops keep the session busy for opTimeout.
 func (s *Service) Snapshot(ctx context.Context, id, template string) error {
 	if template == "" || s.l.HasTemplate(template) {
 		return fmt.Errorf("%w: template name %q empty or taken", ErrBadRequest, template)
 	}
-	return s.with(id, true, func(sess *Session) error {
+	return s.with(ctx, id, true, func(sess *Session) error {
 		ctx, cancel := sess.opContext(ctx, opTimeout)
 		defer cancel()
 		return sess.m.Snapshot(ctx, template)
