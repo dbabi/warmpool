@@ -248,7 +248,7 @@ func TestZeroTargetIsPassThrough(t *testing.T) {
 
 func TestRefillDelayAfterHit(t *testing.T) {
 	f := newFake()
-	p := New[int](f, Config{Target: 3, RefillDelay: 200 * time.Millisecond})
+	p := New[int](f, Config{Target: 3, RefillDelay: 400 * time.Millisecond})
 	defer p.Close()
 	_ = p.WaitReady(context.Background(), 3)
 	start := time.Now()
@@ -258,7 +258,7 @@ func TestRefillDelayAfterHit(t *testing.T) {
 	}
 	f.Destroy(it)
 	// A second hit inside the window must neither refill nor extend it.
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	it2, _, _ := p.Get(context.Background())
 	f.Destroy(it2)
 	time.Sleep(50 * time.Millisecond)
@@ -266,9 +266,10 @@ func TestRefillDelayAfterHit(t *testing.T) {
 		t.Fatalf("refill started inside the hold window: %+v", s)
 	}
 	waitFor(t, "refill after hold", func() bool { return p.Stats().Ready == 3 })
-	// Not extended: the pool refills soon after 200 ms from the FIRST hit,
-	// well before 100+200 ms plus refill time.
-	if d := time.Since(start); d > 290*time.Millisecond {
+	// Not extended: the pool refills soon after 400 ms from the FIRST hit.
+	// An extended hold would end at 200+400 ms; 550 ms leaves room for a
+	// slow runner on both sides.
+	if d := time.Since(start); d > 550*time.Millisecond {
 		t.Fatalf("second hit extended the hold: full after %v", d)
 	}
 }
@@ -310,17 +311,30 @@ func TestTryGetMissDoesNotCreate(t *testing.T) {
 	}
 }
 
-func TestMissClearsRefillHold(t *testing.T) {
+// A hit that empties the pool must refill at once despite RefillDelay, and
+// a Get while that refill is still in flight is a miss. The factory is
+// blocked, so the refill cannot land first (it did, with an instant
+// factory, on a CI runner: #20).
+func TestEmptyingHitRefillsWhileMissing(t *testing.T) {
 	f := newFake()
 	p := New[int](f, Config{Target: 1, RefillDelay: time.Hour})
 	defer p.Close()
-	_ = p.WaitReady(context.Background(), 1)
-	a, _, _ := p.Get(context.Background())   // hit: hold for an hour
-	b, hit, _ := p.Get(context.Background()) // miss: pool empty, must refill now
-	if hit {
-		t.Fatal("want miss")
+	if err := p.WaitReady(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	f.block = make(chan struct{}) // set before the next Get; the pool's lock orders it
+	a, hit, _ := p.Get(context.Background())
+	if !hit {
+		t.Fatal("want hit")
 	}
 	f.Destroy(a)
-	f.Destroy(b)
-	waitFor(t, "refill after miss", func() bool { return p.Stats().Ready == 1 })
+	waitFor(t, "refill in flight", func() bool { return p.Stats().Inflight == 1 })
+	if _, ok, err := p.TryGet(); ok || err != nil {
+		t.Fatalf("want a miss while the refill is blocked, got ok=%v err=%v", ok, err)
+	}
+	close(f.block)
+	waitFor(t, "refill after the emptying hit", func() bool { return p.Stats().Ready == 1 })
+	if s := p.Stats(); s.Hits != 1 || s.Misses != 1 {
+		t.Fatalf("%+v", s)
+	}
 }
