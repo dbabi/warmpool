@@ -10,7 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,6 +85,77 @@ func TestExecBackgroundChildHoldingPipe(t *testing.T) {
 	}
 }
 
+// waitFile waits for a background job to create path and returns its content.
+func waitFile(t *testing.T, path string) []byte {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(path); err == nil {
+			return b
+		}
+	}
+	t.Fatalf("%s never appeared", path)
+	return nil
+}
+
+func TestExecBackgroundChildKeepsWriting(t *testing.T) {
+	// The job writes after exec has returned. If exec closed the read ends,
+	// the job would die of SIGPIPE before it creates the marker.
+	marker := filepath.Join(t.TempDir(), "marker")
+	r := run(t, newAgent(), agentproto.Request{Op: agentproto.OpExec,
+		Argv: []string{"sh", "-c", `(sleep 1; echo late; echo late >&2; touch "$0") &`, marker}})
+	if r.Error != "" || r.ExitCode != 0 {
+		t.Fatalf("%+v", r)
+	}
+	waitFile(t, marker)
+}
+
+func TestExecStdinClosedOnReturn(t *testing.T) {
+	// A background job holds stdin (fd 3) but does not read it until after
+	// exec has returned. exec must stop writing stdin when it returns, so the
+	// job sees EOF after what was already in the pipe.
+	count := filepath.Join(t.TempDir(), "count")
+	stdin := make([]byte, 1<<20)
+	r := run(t, newAgent(), agentproto.Request{Op: agentproto.OpExec, Stdin: stdin,
+		Argv: []string{"sh", "-c", `exec 3<&0; (sleep 1; wc -c <&3 >"$0.tmp"; mv "$0.tmp" "$0") >/dev/null 2>&1 &`, count}})
+	if r.Error != "" || r.ExitCode != 0 {
+		t.Fatalf("%+v", r)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(waitFile(t, count))))
+	if err != nil || n >= len(stdin) {
+		t.Fatalf("background job read %d of %d stdin bytes (%v)", n, len(stdin), err)
+	}
+}
+
+func TestExecRelativePath(t *testing.T) {
+	// A name with a slash is a path relative to Dir, not a PATH lookup.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "x.sh"), []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, newAgent(), agentproto.Request{Op: agentproto.OpExec, Argv: []string{"./x.sh"}, Dir: dir})
+	if r.Error != "" || string(r.Stdout) != "ran\n" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestExecEnvOverridesBase(t *testing.T) {
+	a := newAgent()
+	a.Env = append(a.Env, "HOME=/base")
+	r := run(t, a, agentproto.Request{Op: agentproto.OpExec, Argv: []string{"env"}, Env: []string{"HOME=/work", "PATH=/usr/bin:/bin:/x"}})
+	env := strings.Split(string(r.Stdout), "\n")
+	if r.Error != "" || !slices.Contains(env, "HOME=/work") || !slices.Contains(env, "PATH=/usr/bin:/bin:/x") ||
+		slices.Contains(env, "HOME=/base") || slices.Contains(env, "PATH=/usr/bin:/bin") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestDedupEnv(t *testing.T) {
+	got := dedupEnv([]string{"A=1", "B=2", "A=3", "C", "C"})
+	if want := []string{"B=2", "A=3", "C"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestExecErrors(t *testing.T) {
 	a := newAgent()
 	if r := run(t, a, agentproto.Request{Op: agentproto.OpExec}); r.Error == "" {
@@ -123,8 +197,18 @@ func TestCapBuffer(t *testing.T) {
 	_, _ = c.Write([]byte("ab"))
 	_, _ = c.Write([]byte("cdef"))
 	_, _ = c.Write([]byte("g"))
-	if c.buf.String() != "abcd" || !c.truncated {
-		t.Fatalf("%q %v", c.buf.String(), c.truncated)
+	b, truncated := c.take()
+	if string(b) != "abcd" || !truncated {
+		t.Fatalf("%q %v", b, truncated)
+	}
+	c = &capBuffer{max: 4}
+	_, _ = c.Write([]byte("ab"))
+	b, truncated = c.take()
+	if n, err := c.Write([]byte("later")); n != 5 || err != nil {
+		t.Fatalf("write after take: %d %v", n, err)
+	}
+	if rest, _ := c.take(); string(b) != "ab" || truncated || len(rest) != 0 {
+		t.Fatalf("after take: %q %v, then kept %q", b, truncated, rest)
 	}
 }
 
@@ -157,6 +241,46 @@ func TestPutGet(t *testing.T) {
 	}
 }
 
+func TestPutGetLimit(t *testing.T) {
+	a := newAgent()
+	p := filepath.Join(t.TempDir(), "big")
+	data := make([]byte, agentproto.MaxFile)
+	if r := run(t, a, agentproto.Request{Op: agentproto.OpPut, Path: p, Data: data}); r.Error != "" {
+		t.Fatal(r.Error)
+	}
+	if r := run(t, a, agentproto.Request{Op: agentproto.OpGet, Path: p}); r.Error != "" || len(r.Data) != len(data) {
+		t.Fatalf("get at limit: %q, %d bytes", r.Error, len(r.Data))
+	}
+	big := append(data, 0)
+	if r := run(t, a, agentproto.Request{Op: agentproto.OpPut, Path: p, Data: big}); r.Error == "" {
+		t.Fatal("oversized put accepted")
+	}
+	if err := os.WriteFile(p, big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, a, agentproto.Request{Op: agentproto.OpGet, Path: p}); r.Error == "" {
+		t.Fatal("oversized get accepted")
+	}
+}
+
+func TestGetRejectsFIFO(t *testing.T) {
+	// Opening a FIFO that has no writer blocks forever unless O_NONBLOCK.
+	p := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *agentproto.Response, 1)
+	go func() { done <- newAgent().Handle(&agentproto.Request{Op: agentproto.OpGet, Path: p}) }()
+	select {
+	case r := <-done:
+		if r.Error == "" {
+			t.Fatal("FIFO accepted")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("get blocked on a FIFO")
+	}
+}
+
 func TestInit(t *testing.T) {
 	a := newAgent()
 	fs := a.Sys.(*fakeSys)
@@ -175,6 +299,40 @@ func TestInit(t *testing.T) {
 type netListener struct{ net.Listener }
 
 func (l netListener) Accept() (io.ReadWriteCloser, error) { return l.Listener.Accept() }
+
+// errListener fails with errs in turn, then yields conn, then fails for good.
+type errListener struct {
+	errs []error
+	conn io.ReadWriteCloser
+}
+
+func (l *errListener) Accept() (io.ReadWriteCloser, error) {
+	if len(l.errs) > 0 {
+		err := l.errs[0]
+		l.errs = l.errs[1:]
+		return nil, err
+	}
+	if c := l.conn; c != nil {
+		l.conn = nil
+		return c, nil
+	}
+	return nil, net.ErrClosed
+}
+
+func TestServeRetriesTemporaryErrors(t *testing.T) {
+	c, s := net.Pipe()
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	l := &errListener{errs: []error{syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM}, conn: s}
+	served := make(chan error, 1)
+	go func() { served <- newAgent().Serve(l) }()
+	if _, err := agentproto.Call(c, &agentproto.Request{Op: agentproto.OpPing}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Serve returned %v, want the permanent error", err)
+	}
+}
 
 func TestServeOverTCP(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")

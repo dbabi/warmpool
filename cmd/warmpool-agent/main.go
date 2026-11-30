@@ -58,6 +58,9 @@ func setupPID1() {
 			log.Printf("mount %s: %v", m.dst, err)
 		}
 	}
+	if err := linkStdio("/dev"); err != nil {
+		log.Printf("dev links: %v", err)
+	}
 	_ = unix.Sethostname([]byte("warmpool"))
 	// eth0 is configured by the kernel ip= argument; bring up loopback.
 	// Before the reap loop starts, so os/exec may wait for it.

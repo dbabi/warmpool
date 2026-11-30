@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 )
 
 // RunReapLoop reaps every exited child of this process and hands each status
@@ -15,9 +14,8 @@ import (
 func RunReapLoop(r *Reaper) {
 	sig := make(chan os.Signal, 16)
 	signal.Notify(sig, syscall.SIGCHLD)
-	tick := time.NewTicker(time.Minute)
-	defer tick.Stop()
 	for {
+		r.mu.Lock() // see Reaper.mu
 		for {
 			var st syscall.WaitStatus
 			pid, err := syscall.Wait4(-1, &st, syscall.WNOHANG, nil)
@@ -27,12 +25,9 @@ func RunReapLoop(r *Reaper) {
 			if pid <= 0 || err != nil {
 				break
 			}
-			r.Reaped(pid, st)
+			r.reaped(pid, st)
 		}
-		select {
-		case <-sig:
-		case <-tick.C:
-			r.Prune()
-		}
+		r.mu.Unlock()
+		<-sig
 	}
 }

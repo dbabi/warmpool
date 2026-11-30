@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ func TestReaperStatusBeforeWait(t *testing.T) {
 	r := NewReaper()
 	pid, _ := r.Start(func() (int, error) { return 42, nil })
 	r.Reaped(pid, syscall.WaitStatus(3<<8))
-	r.Prune() // tracked, so kept
 	if got := r.Wait(42).ExitStatus(); got != 3 {
 		t.Fatalf("exit %d", got)
 	}
@@ -32,36 +30,42 @@ func TestReaperWaitBeforeStatus(t *testing.T) {
 	}
 }
 
-func TestReaperPruneDropsOrphans(t *testing.T) {
+func TestReaperDropsOrphans(t *testing.T) {
 	r := NewReaper()
 	r.Reaped(100, 0) // orphan: never started through r
-	if r.Pending() != 1 {
-		t.Fatal("want 1 pending")
-	}
-	r.Prune()
 	if r.Pending() != 0 {
-		t.Fatal("orphan not pruned")
+		t.Fatal("orphan status kept")
 	}
 }
 
-func TestReaperPruneWaitsForStart(t *testing.T) {
-	// A child that exits inside start, before tracking, must survive a
-	// concurrent Prune.
+func TestReaperPidReuse(t *testing.T) {
+	// An orphan's status must not be handed to a later child with its pid.
 	r := NewReaper()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, _ = r.Start(func() (int, error) {
-			r.Reaped(5, syscall.WaitStatus(1<<8))
-			time.Sleep(20 * time.Millisecond)
-			return 5, nil
-		})
-	}()
-	time.Sleep(5 * time.Millisecond)
-	r.Prune()
-	wg.Wait()
-	if got := r.Wait(5).ExitStatus(); got != 1 {
-		t.Fatalf("exit %d", got)
+	r.Reaped(42, 0) // orphan
+	_, _ = r.Start(func() (int, error) { return 42, nil })
+	go r.Reaped(42, syscall.WaitStatus(7<<8))
+	if got := r.Wait(42).ExitStatus(); got != 7 {
+		t.Fatalf("exit %d, want the new child's 7", got)
+	}
+}
+
+func TestReaperStatusDuringStart(t *testing.T) {
+	// A child can exit and be reaped before Start returns. Its status must
+	// wait for the tracking instead of being dropped as an orphan's.
+	r := NewReaper()
+	_, _ = r.Start(func() (int, error) {
+		go r.Reaped(5, syscall.WaitStatus(1<<8))
+		time.Sleep(20 * time.Millisecond)
+		return 5, nil
+	})
+	got := make(chan int, 1)
+	go func() { got <- r.Wait(5).ExitStatus() }()
+	select {
+	case c := <-got:
+		if c != 1 {
+			t.Fatalf("exit %d", c)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("status dropped")
 	}
 }

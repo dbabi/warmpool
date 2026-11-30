@@ -12,6 +12,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -42,13 +44,24 @@ type Listener interface {
 	Accept() (io.ReadWriteCloser, error)
 }
 
-// Serve accepts connections until the listener fails.
+// Serve accepts connections until the listener fails. Running out of file
+// descriptors or kernel memory is temporary: Serve backs off and retries, so
+// a burst of requests waits instead of PID 1 exiting (which panics the guest).
 func (a *Agent) Serve(l Listener) error {
+	var delay time.Duration
 	for {
 		c, err := l.Accept()
 		if err != nil {
-			return err
+			if !errors.Is(err, syscall.EMFILE) && !errors.Is(err, syscall.ENFILE) &&
+				!errors.Is(err, syscall.ENOBUFS) && !errors.Is(err, syscall.ENOMEM) {
+				return err
+			}
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			log.Printf("agent: accept: %v; retrying in %v", err, delay)
+			time.Sleep(delay)
+			continue
 		}
+		delay = 0
 		go a.ServeConn(c)
 	}
 }
@@ -111,6 +124,9 @@ func (a *Agent) put(req *agentproto.Request) (*agentproto.Response, error) {
 	if !filepath.IsAbs(req.Path) {
 		return nil, fmt.Errorf("path must be absolute: %q", req.Path)
 	}
+	if len(req.Data) > agentproto.MaxFile {
+		return nil, fmt.Errorf("file larger than %d bytes", agentproto.MaxFile)
+	}
 	mode := fs.FileMode(req.Mode).Perm()
 	if mode == 0 {
 		mode = 0o644
@@ -147,24 +163,32 @@ func (a *Agent) put(req *agentproto.Request) (*agentproto.Response, error) {
 	return &agentproto.Response{}, nil
 }
 
-// maxGet leaves room for base64 and JSON overhead inside MaxMessage.
-const maxGet = agentproto.MaxMessage / 4 * 3 / 2
-
 func (a *Agent) get(req *agentproto.Request) (*agentproto.Response, error) {
 	if !filepath.IsAbs(req.Path) {
 		return nil, fmt.Errorf("path must be absolute: %q", req.Path)
 	}
-	f, err := os.Open(req.Path)
+	// O_NONBLOCK so that opening a FIFO does not wait for a writer. Only
+	// regular files are read: FIFOs, devices and sockets can block forever.
+	// Pseudo-files such as /proc/kmsg are regular and can still block; only
+	// a deadline on the host's call bounds those.
+	f, err := os.OpenFile(req.Path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxGet+1))
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxGet {
-		return nil, fmt.Errorf("file larger than %d bytes", maxGet)
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", req.Path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, agentproto.MaxFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > agentproto.MaxFile {
+		return nil, fmt.Errorf("file larger than %d bytes", agentproto.MaxFile)
 	}
 	return &agentproto.Response{Data: data}, nil
 }
@@ -172,12 +196,15 @@ func (a *Agent) get(req *agentproto.Request) (*agentproto.Response, error) {
 // capBuffer keeps the first max bytes written and discards the rest, so a
 // chatty child never blocks on a full pipe.
 type capBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	max       int
 	truncated bool
 }
 
 func (c *capBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if room := c.max - c.buf.Len(); room > 0 {
 		if len(p) > room {
 			c.buf.Write(p[:room])
@@ -191,13 +218,27 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// take returns the bytes kept so far and whether any were dropped. Later
+// writes are discarded, so a background child can keep writing to the pipe
+// after exec has returned.
+func (c *capBuffer) take() ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, truncated := c.buf.Bytes(), c.truncated
+	c.buf, c.max = bytes.Buffer{}, 0
+	return b, truncated
+}
+
 func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	if len(req.Argv) == 0 {
 		return nil, errors.New("empty argv")
 	}
+	env := dedupEnv(append(append([]string{}, a.Env...), req.Env...))
 	path := req.Argv[0]
-	if !filepath.IsAbs(path) {
-		p, err := lookPath(path, append(a.Env, req.Env...))
+	// Like execvp, a name with a slash is a path (relative to Dir), not a
+	// PATH lookup.
+	if !strings.Contains(path, "/") {
+		p, err := lookPath(path, env)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +264,7 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	}
 	attr := &os.ProcAttr{
 		Dir:   dir,
-		Env:   append(append([]string{}, a.Env...), req.Env...),
+		Env:   env,
 		Files: []*os.File{inR, outW, errW},
 		Sys:   &syscall.SysProcAttr{Setpgid: true},
 	}
@@ -255,8 +296,11 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	stderr := &capBuffer{max: agentproto.MaxOutput}
 	var readers sync.WaitGroup
 	readers.Add(2)
-	go func() { defer readers.Done(); _, _ = io.Copy(stdout, outR) }()
-	go func() { defer readers.Done(); _, _ = io.Copy(stderr, errR) }()
+	// The readers drain to EOF, even after exec returns, and only then close
+	// the read ends: a background child writing to a pipe with no reader
+	// would die of SIGPIPE.
+	go func() { defer readers.Done(); _, _ = io.Copy(stdout, outR); _ = outR.Close() }()
+	go func() { defer readers.Done(); _, _ = io.Copy(stderr, errR); _ = errR.Close() }()
 
 	ctx := context.Background()
 	if req.TimeoutMS > 0 {
@@ -278,16 +322,19 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	}
 
 	// Background children may still hold the pipes; give them a moment,
-	// then stop reading.
+	// then return what we have.
 	done := make(chan struct{})
 	go func() { readers.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(a.PipeGrace):
-		closeAll(outR, errR)
-		<-done
 	}
-	closeAll(outR, errR)
+	// Stdin was for the main process. If a background child holds it and
+	// never reads, the blocked writer would otherwise keep inW and req (with
+	// all of Stdin) alive for as long as that child lives.
+	_ = inW.Close()
+	outBytes, outTrunc := stdout.take()
+	errBytes, errTrunc := stderr.take()
 
 	code := st.ExitStatus()
 	if st.Signaled() {
@@ -295,9 +342,9 @@ func (a *Agent) exec(req *agentproto.Request) (*agentproto.Response, error) {
 	}
 	return &agentproto.Response{
 		ExitCode:  code,
-		Stdout:    stdout.buf.Bytes(),
-		Stderr:    stderr.buf.Bytes(),
-		Truncated: stdout.truncated || stderr.truncated,
+		Stdout:    outBytes,
+		Stderr:    errBytes,
+		Truncated: outTrunc || errTrunc,
 		TimedOut:  timedOut,
 	}, nil
 }
@@ -317,6 +364,21 @@ func closeAll(fs ...*os.File) {
 	for _, f := range fs {
 		_ = f.Close()
 	}
+}
+
+// dedupEnv keeps only the last value of each key, so a request's env
+// overrides the base env: most programs read only the first copy of a key.
+func dedupEnv(env []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(env))
+	for _, kv := range slices.Backward(env) {
+		if k, _, _ := strings.Cut(kv, "="); !seen[k] {
+			seen[k] = true
+			out = append(out, kv)
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // lookPath resolves file against PATH from env (not the agent's own env).
