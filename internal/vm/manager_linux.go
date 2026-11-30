@@ -571,14 +571,7 @@ func (m *Manager) SaveWorkingSet(name string, offsets []uint64) error {
 	if err != nil {
 		return err
 	}
-	seen := map[uint64]bool{}
-	var uniq []uint64
-	for _, o := range offsets {
-		if !seen[o] {
-			seen[o] = true
-			uniq = append(uniq, o)
-		}
-	}
+	uniq := dedupKeepOrder(offsets)
 	if err := writeJSON(filepath.Join(m.cfg.TemplateDir(name), "ws.json"), uniq); err != nil {
 		return err
 	}

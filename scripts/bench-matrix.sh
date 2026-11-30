@@ -1,17 +1,46 @@
 #!/usr/bin/env bash
-# Run the latency benchmark matrix from the Mac. For each configuration it
-# starts warmpoold in the Lima VM, runs `warmpool bench`, stops the daemon,
-# and records the Mac's load average around the run (the host is shared, and
-# contention shows up directly in nested-VM latency).
-# Usage: scripts/bench-matrix.sh <out-dir> [n]
+# Run the latency benchmark matrix from the Mac.
+#
+# Each configuration runs in chunks: start warmpoold in the Lima VM, run
+# `warmpool bench` for one chunk, stop the daemon. The Mac's load average is
+# recorded around every chunk (the host is shared, and contention shows up
+# directly in nested-VM latency). If the VM dies (macOS Hypervisor.framework
+# abort, see results/hvf-crash/), the crash is logged, the VM is restarted
+# and the chunk is rerun. Chunks are merged with `warmpool summarize`.
+#
+# Usage: scripts/bench-matrix.sh <out-dir-inside-repo> [n] [chunk] [configs...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:?out dir}
 n=${2:-100}
+chunk=${3:-20}
+shift $(( $# < 3 ? $# : 3 ))
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 case "$out" in "$PWD"/*) ;; *) echo "out dir must be inside the repo (shared with the VM)" >&2; exit 2 ;; esac
-vm() { scripts/vm.sh "$@"; }
+
+# with_timeout SECONDS CMD...: macOS has no timeout(1).
+with_timeout() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@"; }
+vm() { with_timeout "${VM_TIMEOUT:-600}" scripts/vm.sh "$@"; }
+
+ensure_vm() {
+	if with_timeout 30 limactl shell warmpool true 2>/dev/null; then
+		return 0
+	fi
+	echo "$(date -u +%FT%TZ) VM unresponsive; latest report: $(/bin/ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -m1 Virtualization || echo none)" | tee -a "$out/crashes.log" >&2
+	for attempt in 1 2 3 4; do
+		limactl stop -f warmpool > /dev/null 2>&1 || true
+		until [ "$(memory_pressure -Q | awk '/percentage/{print $5+0}')" -ge 25 ]; do sleep 10; done
+		if limactl start warmpool --tty=false > /dev/null 2>&1 && with_timeout 30 limactl shell warmpool true; then
+			echo "$(date -u +%FT%TZ) VM restarted (attempt $attempt)" >> "$out/crashes.log"
+			vm scripts/setup-host.sh > /dev/null
+			return 0
+		fi
+		sleep 20
+	done
+	echo "VM did not come back" >&2
+	exit 1
+}
 
 start_daemon() { # args: warmpoold flags
 	vm bash -c "pkill -TERM -x warmpoold || true; for i in \$(seq 50); do pgrep -x warmpoold >/dev/null || break; sleep 0.2; done
@@ -24,22 +53,45 @@ stop_daemon() {
 	vm bash -c 'pkill -TERM -x warmpoold || true; for i in $(seq 100); do pgrep -x warmpoold >/dev/null || exit 0; sleep 0.2; done; echo "daemon still running" >&2'
 }
 
-run() { # name mode iterations daemon-flags...
-	local name=$1 mode=$2 iters=$3
-	shift 3
-	echo "== $name ($mode, n=$iters, warmpoold $*)"
-	start_daemon "$@"
+run_chunk() { # dir k mode iters flags...
+	local dir=$1 k=$2 mode=$3 iters=$4
+	shift 4
 	{
 		echo "config: warmpoold $*"
 		echo "mac_load_before: $(sysctl -n vm.loadavg)"
-	} > "$out/$name.env"
-	vm bin/linux/warmpool bench -mode "$mode" -n "$iters" -out "$out/$name" > /dev/null
-	echo "mac_load_after: $(sysctl -n vm.loadavg)" >> "$out/$name.env"
-	vm bash -c 'cat /tmp/warmpool-daemon.log' > "$out/$name.daemon.log"
-	stop_daemon
-	grep -A7 '"ready_to_first_exec"' "$out/$name.json" | grep -E 'p50|p99'
+	} > "$dir/chunk-$k.env"
+	start_daemon "$@" &&
+		vm bin/linux/warmpool bench -mode "$mode" -n "$iters" -out "$dir/chunk-$k" > /dev/null &&
+		echo "mac_load_after: $(sysctl -n vm.loadavg)" >> "$dir/chunk-$k.env" &&
+		vm bash -c 'cat /tmp/warmpool-daemon.log' > "$dir/chunk-$k.daemon.log" &&
+		stop_daemon
 }
 
+run() { # name mode iterations flags...
+	local name=$1 mode=$2 iters=$3
+	shift 3
+	local dir="$out/$name" k=0 done_n=0
+	mkdir -p "$dir"
+	echo "== $name ($mode, n=$iters in chunks of $chunk, warmpoold $*)"
+	while [ "$done_n" -lt "$iters" ]; do
+		local c=$(( iters - done_n < chunk ? iters - done_n : chunk ))
+		if [ -f "$dir/chunk-$k.csv" ]; then # resumed run
+			done_n=$(( done_n + c )); k=$((k + 1)); continue
+		fi
+		local tries=0
+		until ensure_vm && run_chunk "$dir" "$k" "$mode" "$c" "$@"; do
+			rm -f "$dir/chunk-$k.csv" "$dir/chunk-$k.json"
+			tries=$((tries + 1))
+			echo "$(date -u +%FT%TZ) $name chunk $k failed (try $tries)" >> "$out/crashes.log"
+			[ "$tries" -lt 5 ] || { echo "$name chunk $k failed 5 times" >&2; exit 1; }
+		done
+		done_n=$(( done_n + c )); k=$((k + 1))
+	done
+	vm bin/linux/warmpool summarize -out "$out/$name.json" "$dir"/chunk-*.csv > /dev/null
+	python3 -c "import json;s=json.load(open('$out/$name.json'))['summary']['ready_to_first_exec_ms'];print('   ready_to_first_exec p50 %.1f ms  p99 %.1f ms  (n=%d)'%(s['p50_ms'],s['p99_ms'],s['n']))"
+}
+
+ensure_vm
 {
 	echo "date: $(date -u +%FT%TZ)"
 	echo "mac: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cpus, macOS $(sw_vers -productVersion)"
@@ -47,13 +99,17 @@ run() { # name mode iterations daemon-flags...
 	vm bash -c 'echo "vm: $(uname -r), $(nproc) vcpus, $(free -m | awk "/Mem/{print \$2}") MiB"; /srv/warmpool/bin/firecracker --version | head -1'
 	echo "commit: $(git rev-parse --short HEAD)"
 } > "$out/ENV.txt"
-
 vm scripts/setup-host.sh > /dev/null
+touch "$out/crashes.log"
+
 common=(-mem 256 -vcpus 1)
-run cold            cold    "$((n / 2))" "${common[@]}" -pool 0
-run restore-file    restore "$n" "${common[@]}" -pool 0 -backend file
-run restore-uffd    restore "$n" "${common[@]}" -pool 0 -backend uffd
-run restore-uffd-ws restore "$n" "${common[@]}" -pool 0 -backend uffd -prefetch
-run warm-file       warm    "$n" "${common[@]}" -pool 4 -backend file
-run warm-uffd       warm    "$n" "${common[@]}" -pool 4 -backend uffd
-run warm-uffd-ws    warm    "$n" "${common[@]}" -pool 4 -backend uffd -prefetch
+want() { [ ${#configs[@]} -eq 0 ] && return 0; local x; for x in "${configs[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
+configs=("$@")
+want cold            && run cold            cold    "$((n / 2))" "${common[@]}" -pool 0
+want restore-file    && run restore-file    restore "$n" "${common[@]}" -pool 0 -backend file
+want restore-uffd    && run restore-uffd    restore "$n" "${common[@]}" -pool 0 -backend uffd
+want restore-uffd-ws && run restore-uffd-ws restore "$n" "${common[@]}" -pool 0 -backend uffd -prefetch
+want warm-file       && run warm-file       warm    "$n" "${common[@]}" -pool 4 -backend file
+want warm-uffd       && run warm-uffd       warm    "$n" "${common[@]}" -pool 4 -backend uffd
+want warm-uffd-ws    && run warm-uffd-ws    warm    "$n" "${common[@]}" -pool 4 -backend uffd -prefetch
+echo "crashes: $(grep -c unresponsive "$out/crashes.log" || true)"

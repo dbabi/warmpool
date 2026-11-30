@@ -3,6 +3,7 @@
 //
 //	warmpool bench -mode warm|restore|cold -n 100 -out results/x
 //	warmpool isolation -n 8 -out results/isolation
+//	warmpool summarize -out x.json chunk1.csv chunk2.csv ...
 package main
 
 import (
@@ -23,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: warmpool bench|isolation [flags]")
+		fmt.Fprintln(os.Stderr, "usage: warmpool bench|isolation|summarize [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -32,6 +33,8 @@ func main() {
 		err = bench(os.Args[2:])
 	case "isolation":
 		err = isolation(os.Args[2:])
+	case "summarize":
+		err = summarize(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

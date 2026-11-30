@@ -64,3 +64,16 @@ func TestLayout(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func TestDedupKeepOrder(t *testing.T) {
+	got := dedupKeepOrder([]uint64{8192, 0, 8192, 4096, 0})
+	want := []uint64{8192, 0, 4096}
+	if len(got) != len(want) {
+		t.Fatal(got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatal(got)
+		}
+	}
+}

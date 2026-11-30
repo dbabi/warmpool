@@ -166,3 +166,17 @@ func (s *Slots) InUse() int {
 	defer s.mu.Unlock()
 	return len(s.used)
 }
+
+// dedupKeepOrder drops repeated offsets, keeping first-fault order so
+// prefetch loads pages in the order the guest needed them.
+func dedupKeepOrder(offsets []uint64) []uint64 {
+	seen := make(map[uint64]bool, len(offsets))
+	out := make([]uint64, 0, len(offsets))
+	for _, o := range offsets {
+		if !seen[o] {
+			seen[o] = true
+			out = append(out, o)
+		}
+	}
+	return out
+}
