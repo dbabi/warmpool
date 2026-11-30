@@ -182,6 +182,17 @@ POST /v1/sessions
   constant time and shares blocks until written.
 - **Snapshots**: `POST /snapshot` pauses the VM, writes vmstate + memory, reflinks the disk
   while paused (memory and disk agree), then resumes.
+- **Pools** (#8; all off by default):
+  - `-pool` sizes the default template's pool.
+  - `-pools name=n,...` gives other templates a pool each.
+  - `-pool-auto` sizes every template's pool by demand: a miss raises a pool's target, and
+    idle VMs and unused templates lower it, within `-pool-max` and `-pool-total`.
+  - All pools share one refill cap and one refill hold.
+  - `-max-vms` is one budget of microVMs for sessions and pools. A create that finds the
+    budget full first takes another template's idle pool VM.
+  - With `-admit-wait`, a create waits, first come first served, before it gets a 503
+    with `Retry-After`.
+  - `/v1/stats` reports every pool under `pools`.
 
 Design decisions and their reasons: [DECISIONS.md](DECISIONS.md). Current state:
 [STATUS.md](STATUS.md).
