@@ -76,11 +76,13 @@ func TestExecSignalAndTimeout(t *testing.T) {
 func TestExecBackgroundChildHoldingPipe(t *testing.T) {
 	a := newAgent()
 	start := time.Now()
-	r := run(t, a, agentproto.Request{Op: agentproto.OpExec, Argv: []string{"sh", "-c", "echo hi; sleep 5 &"}})
+	// The child sleeps 60 s; a 20 s bound tells "returned after PipeGrace"
+	// from "waited for the child" even on a heavily loaded host.
+	r := run(t, a, agentproto.Request{Op: agentproto.OpExec, Argv: []string{"sh", "-c", "echo hi; sleep 60 &"}})
 	if r.ExitCode != 0 || string(r.Stdout) != "hi\n" {
 		t.Fatalf("%+v", r)
 	}
-	if d := time.Since(start); d > 2*time.Second {
+	if d := time.Since(start); d > 20*time.Second {
 		t.Fatalf("exec blocked on background child: %v", d)
 	}
 }
