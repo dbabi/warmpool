@@ -45,7 +45,20 @@ its copies of the pipes.
 **Every microVM runs under the jailer.** Each microVM gets its own chroot, its own uid/gid
 (30000 + slot), its own cgroup v2 (memory.max, pids.max) and its own network namespace, and
 Firecracker's built-in seccomp filters apply. The per-session uid comes from a slot
-allocator, so no two live microVMs share an identity. Releasing a free slot panics.
+allocator, so no two live microVMs share an identity. Releasing a free slot panics. The
+integration tests' Manager uses uids from 31000, its own cgroup parent (`warmpool-test`) and
+its own netns prefix (`wptest-`, `Config.NetnsPrefix`). So tests run beside a warmpoold never
+share a uid with its microVMs, and a killed test's leftovers never look like the daemon's:
+`warmpool isolation` counts every `warmpool-*` netns and `warmpool/*` cgroup on the host as
+the daemon's. Test VMs leaked before this split keep a `warmpool/<id>` cgroup, and maybe a
+`warmpool-<id>` netns, that no cleanup removes any more. That state is one-time, so there is
+no migration code: reboot the Lima VM once after upgrading, or stop warmpoold and run
+`rmdir /sys/fs/cgroup/warmpool/*/` and `ip netns del` on each `warmpool-*`. The state dir's
+`jail/` and `templates/` are 0700, root only: a jail holds a session's disk, and a template
+saved from a session holds its memory and disk. No microVM uid needs to walk them. The
+jailer enters `<id>/root` as root before it switches to the microVM's uid, and a jail
+reaches its template's vmstate and mem through hard links, whose inodes stay 0644. Startup
+also tightens these dirs if an older run made them 0711.
 
 **Same guest IP in every session; one netns each.** The guest's network config is baked into
 the snapshot (`ip=` kernel argument), so every clone has 172.16.0.2 behind a tap0 at
@@ -93,8 +106,7 @@ every process in the VM, and `lima/warmpool.yaml` forwards nothing from this VM 
 `/run/warmpool/warmpoold.lock`, so a second one waits instead of killing the first one's
 microVMs in its startup cleanup or taking over its socket. The lock is host-wide, not per
 `-state`, because what two daemons would collide on is host-wide: the uids (30000 + slot),
-the `warmpool` cgroup, the `warmpool-*` netns that startup cleanup deletes, and the default
-socket.
+the `warmpool` cgroup and the default socket.
 
 **Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
 use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
@@ -120,8 +132,14 @@ A restarted warmpoold waits for that lock. So the old reaper never sees the new 
 jails, the new daemon never removes the old one's live jails as stale, and the old daemon's
 shutdown cannot remove the new one's API socket. The scripts restart with `pkill; sleep 1`
 and do not wait for the old daemon; the lock makes that safe. With the lock held, startup
-removes jail directories, `warmpool-*` netns and cgroups left under its own state dir. It
-touches nothing it did not create.
+removes the jails left under its own state dir, each with its `warmpool-<id>` netns and its
+cgroup. It acts only on ids it finds under its jail dir, never on every `warmpool-*` netns:
+netns names and cgroups are host-wide, and another Manager with its own state dir (an
+integration test's) may own the rest. So the jail dir is the record that a state dir owns an
+id. prepare creates it before the netns, and the jailer creates the cgroup after it. Destroy
+and startup cleanup remove it last: they delete the netns, then the cgroup (retrying for
+about 100 ms while killed tasks finish exiting), and keep the jail dir if either is left, so
+the next start tries again.
 
 **Measure under the shared host's load, and record it.** The Mac runs other workflows' VMs.
 An early probe showed a 6x guest slowdown that was entirely host contention (load average 75+

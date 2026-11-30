@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
@@ -50,6 +51,7 @@ type Config struct {
 	VCPUs       int
 	MemMiB      int
 	CgroupName  string // parent cgroup v2 directory name
+	NetnsPrefix string // network namespaces are named NetnsPrefix + VM id
 	BootArgs    string // extra kernel args
 }
 
@@ -70,10 +72,31 @@ func (c *Config) Defaults() {
 	if c.CgroupName == "" {
 		c.CgroupName = "warmpool"
 	}
+	if c.NetnsPrefix == "" {
+		c.NetnsPrefix = "warmpool-"
+	}
 }
 
 func (c *Config) jailBase() string     { return filepath.Join(c.StateDir, "jail") }
 func (c *Config) templatesDir() string { return filepath.Join(c.StateDir, "templates") }
+
+// makeDirs creates the jail and templates dirs, root only: jails hold
+// session disks, and templates saved from sessions hold their memory. No
+// other uid walks them. The jailer enters a jail as root before it drops to
+// the microVM's uid, and a jail reaches its template's files through hard
+// links, whose inodes stay 0644.
+func (c *Config) makeDirs() error {
+	for _, d := range []string{c.jailBase(), c.templatesDir()} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+		// MkdirAll keeps the mode of a dir an older run made 0711.
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // TemplateDir is where a template's snapshot files live.
 func (c *Config) TemplateDir(name string) string { return filepath.Join(c.templatesDir(), name) }
@@ -104,7 +127,7 @@ func (c *Config) bootArgs() string {
 // used to record a template's working set and to prewarm pool VMs.
 var WarmupCommands = [][]string{{"true"}, {"sh", "-c", "echo; ls / >/dev/null; cat /etc/hostname"}}
 
-func netnsName(id string) string { return "warmpool-" + id }
+func (c *Config) netnsName(id string) string { return c.NetnsPrefix + id }
 
 var idRe = regexp.MustCompile(`^[a-z0-9-]{1,48}$`)
 

@@ -3,13 +3,11 @@
 package vm
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -97,10 +95,8 @@ func NewManager(cfg Config) (*Manager, error) {
 	if !strings.Contains(filepath.Base(cfg.Firecracker), "firecracker") {
 		return nil, fmt.Errorf("vm: jailer needs an exec file named *firecracker*, got %s", cfg.Firecracker)
 	}
-	for _, d := range []string{cfg.jailBase(), cfg.templatesDir()} {
-		if err := os.MkdirAll(d, 0o711); err != nil {
-			return nil, err
-		}
+	if err := cfg.makeDirs(); err != nil {
+		return nil, err
 	}
 	m := &Manager{cfg: cfg, slots: NewSlots(cfg.MaxVMs)}
 	if err := m.setupCgroup(); err != nil {
@@ -114,8 +110,9 @@ func NewManager(cfg Config) (*Manager, error) {
 		return nil, fmt.Errorf("vm: lock state dir: %w", err)
 	}
 	m.lock = lock
-	m.cleanupStale()
-	if _, err := startReaper(filepath.Dir(cfg.jailDir("x")), m.cgroupDir(), lock, ""); err != nil {
+	jails := filepath.Dir(cfg.jailDir("x"))
+	cleanupStale(jails, m.cgroupDir(), cfg.NetnsPrefix)
+	if _, err := startReaper(jails, m.cgroupDir(), lock, ""); err != nil {
 		lock.Close()
 		return nil, fmt.Errorf("vm: start reaper: %w", err)
 	}
@@ -138,57 +135,6 @@ func (m *Manager) setupCgroup() error {
 	ctl := filepath.Join(m.cgroupDir(), "cgroup.subtree_control")
 	if err := os.WriteFile(ctl, []byte("+memory +pids +cpu"), 0); err != nil {
 		return fmt.Errorf("vm: enable cgroup controllers: %w", err)
-	}
-	return nil
-}
-
-// cleanupStale removes jails, netns and cgroups left by a crashed run. It
-// touches only names under warmpool's own state dir and prefix.
-func (m *Manager) cleanupStale() {
-	dir := filepath.Dir(m.cfg.jailDir("x"))
-	ents, _ := os.ReadDir(dir)
-	for _, e := range ents {
-		id := e.Name()
-		if !ValidName(id) {
-			continue
-		}
-		log.Printf("vm: removing stale jail %s", id)
-		m.killJailed(id)
-		_ = runIP(nil, "netns", "del", netnsName(id))
-		_ = os.RemoveAll(m.cfg.jailDir(id))
-		_ = os.Remove(filepath.Join(m.cgroupDir(), id))
-	}
-	out, _ := exec.Command("ip", "netns", "list").Output()
-	for _, line := range strings.Split(string(out), "\n") {
-		name, _, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if strings.HasPrefix(name, "warmpool-") {
-			_ = runIP(nil, "netns", "del", name)
-		}
-	}
-}
-
-// killJailed kills processes in a stale jail's cgroup.
-func (m *Manager) killJailed(id string) {
-	b, err := os.ReadFile(filepath.Join(m.cgroupDir(), id, "cgroup.procs"))
-	if err != nil {
-		return
-	}
-	for _, f := range strings.Fields(string(b)) {
-		if pid, err := strconv.Atoi(f); err == nil && pid > 1 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	time.Sleep(50 * time.Millisecond)
-}
-
-func runIP(stdin []byte, args ...string) error {
-	cmd := exec.Command("ip", args...)
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("ip %s: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
 	}
 	return nil
 }
@@ -236,7 +182,7 @@ func (m *Manager) prepare(rootfsSrc string, extra map[string]string) (_ *Machine
 	}
 	t = mc.phase("jail", t)
 
-	ns := netnsName(mc.ID)
+	ns := m.cfg.netnsName(mc.ID)
 	if err := runIP(nil, "netns", "add", ns); err != nil {
 		return mc, err
 	}
@@ -264,7 +210,7 @@ func (m *Manager) spawn(mc *Machine) error {
 		"--exec-file", m.cfg.Firecracker,
 		"--uid", strconv.Itoa(mc.uid), "--gid", strconv.Itoa(mc.uid),
 		"--chroot-base-dir", m.cfg.jailBase(),
-		"--netns", "/var/run/netns/" + netnsName(mc.ID),
+		"--netns", "/var/run/netns/" + m.cfg.netnsName(mc.ID),
 		"--cgroup-version", "2",
 		"--parent-cgroup", m.cfg.CgroupName,
 		"--cgroup", "memory.max=" + strconv.Itoa(memMax),
@@ -613,9 +559,6 @@ func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error)
 	if err := writeJSON(filepath.Join(tmp, "meta.json"), t); err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		return nil, err
-	}
 	if err := os.Rename(tmp, final); err != nil {
 		return nil, err
 	}
@@ -698,7 +641,8 @@ func writeJSON(path string, v any) error {
 	return os.Rename(tmp, path)
 }
 
-// Destroy kills the microVM and removes its jail, netns and cgroup. It is
+// Destroy kills the microVM and removes its jail, netns and cgroup. A jail
+// whose netns or cgroup is left stays for the next start's cleanup. It is
 // idempotent and safe on a partly built Machine.
 func (mc *Machine) Destroy() error {
 	mc.destroyOnce.Do(func() { mc.destroyErr = mc.destroy() })
@@ -725,22 +669,8 @@ func (mc *Machine) destroy() error {
 	if mc.logf != nil {
 		_ = mc.logf.Close()
 	}
-	if err := runIP(nil, "netns", "del", netnsName(mc.ID)); err != nil && !strings.Contains(err.Error(), "No such file") {
+	if err := removeJail(filepath.Dir(m.cfg.jailDir(mc.ID)), m.cgroupDir(), m.cfg.NetnsPrefix, mc.ID); err != nil {
 		errs = append(errs, err)
-	}
-	if err := os.RemoveAll(m.cfg.jailDir(mc.ID)); err != nil {
-		errs = append(errs, err)
-	}
-	cg := filepath.Join(m.cgroupDir(), mc.ID)
-	for i := 0; i < 50; i++ {
-		err := os.Remove(cg)
-		if err == nil || os.IsNotExist(err) {
-			break
-		}
-		if i == 49 {
-			errs = append(errs, fmt.Errorf("remove cgroup: %w", err))
-		}
-		time.Sleep(2 * time.Millisecond)
 	}
 	m.slots.Release(mc.slot)
 	return errors.Join(errs...)
