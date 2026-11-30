@@ -157,6 +157,8 @@ restore-uffd-ws restore $n ${common[*]} -pool 0 -backend uffd -prefetch
 warm-file warm $n ${common[*]} -pool 4 -backend file
 warm-uffd warm $n ${common[*]} -pool 4 -backend uffd
 warm-uffd-ws warm $n ${common[*]} -pool 4 -backend uffd -prefetch
+warm-file-hold warm $n ${common[*]} -pool 4 -backend file -refill-delay 500ms
+warm-uffd-ws-hold warm $n ${common[*]} -pool 4 -backend uffd -prefetch -refill-delay 500ms
 M
 }
 want() { [ ${#configs[@]} -eq 0 ] && return 0; local x; for x in "${configs[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
