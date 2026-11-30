@@ -958,6 +958,7 @@ func burst(t *testing.T, s *Service, template string, n int) {
 func TestAutoTotalCapsAllPools(t *testing.T) {
 	l := newLauncher()
 	l.templates["a"], l.templates["b"] = true, true
+	l.delay = 30 * time.Millisecond // so a burst's refills cannot land between its creates
 	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 3, Idle: time.Hour, Forget: time.Hour, Total: 4}})
 	defer s.Close()
 	burst(t, s, "a", 5)
