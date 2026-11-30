@@ -14,8 +14,12 @@ abs="$(cd -P "$(dirname "$prefix")" && pwd -P)/$(basename "$prefix")"
 limactl list -q 2>/dev/null | grep -x warmpool > /dev/null ||
 	{ echo "no Lima instance warmpool; create it: limactl create --name=warmpool lima/warmpool.yaml" >&2; exit 1; }
 for try in 1 2 3; do
-	if ! limactl shell warmpool true 2>/dev/null; then
+	# --tty=false: from a terminal, Lima would ask whether to start a stopped
+	# VM, and Enter would start it with no memory check.
+	if ! limactl shell --tty=false warmpool true > /dev/null 2>&1; then
 		limactl stop -f warmpool > /dev/null 2>&1 || true
+		# BRIEF rule 3: start the VM only with at least 25% of memory free.
+		until [ "$(memory_pressure -Q | awk '/percentage/{print $5+0}')" -ge 25 ]; do sleep 10; done
 		limactl start warmpool --tty=false > /dev/null 2>&1
 	fi
 	# shellcheck disable=SC2016 # expands in the VM
