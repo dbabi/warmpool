@@ -25,9 +25,11 @@ Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub r
 - The live Lima instance forwards no ports to the Mac (`limactl edit` applied the
   `lima/warmpool.yaml` rule; checked in `~/.lima/warmpool/lima.yaml`).
 - Tests: `go test -race ./...` on macOS and in the VM (uffd runs against the real kernel,
-  600 consecutive runs clean). KVM integration tests (`WARMPOOL_INTEGRATION=1`): boot,
-  snapshot, restore (both backends), prewarm paused or running (Firecracker's own state
-  checked), RNG divergence of clones.
+  600 consecutive runs clean). KVM integration tests (`WARMPOOL_INTEGRATION=1`, plus
+  `WARMPOOL_RNG=1` for the RNG test): boot, snapshot, restore (both backends), prewarm
+  paused or running (Firecracker's own state checked), RNG divergence of clones. They run
+  in the Lima VM (aarch64) and in CI's `kvm` job on GitHub's x86_64 runner (nested KVM);
+  CI also runs lint, race tests on Linux and macOS, and the root-only uffd tests.
 - Three adversarial review rounds (108 + 45 + 47 agents): 31 + 11 + 14 confirmed
   findings, all fixed or answered (DECISIONS.md, commit log).
 

@@ -219,12 +219,15 @@ scripts/vm.sh scripts/setup-host.sh     # XFS reflink fs, firecracker+jailer, ke
 scripts/vm.sh scripts/build.sh          # binaries + base rootfs
 scripts/vm.sh bin/linux/warmpoold -prefetch -prewarm -pool-running -refill-delay 500ms
                                         # builds template "base" on first start
-scripts/vm.sh go test -race ./...       # unit tests; WARMPOOL_INTEGRATION=1 adds KVM tests
+scripts/vm.sh go test -race ./...       # unit tests; WARMPOOL_INTEGRATION=1 (and WARMPOOL_RNG=1) add the KVM tests
 scripts/bench-matrix.sh results/latency-new 100 10 cold restore-uffd-ws warm-best
 scripts/isolation-run.sh results/isolation/run 8
 ```
 
 On x86_64 use the `-x86_64` release and `firecracker-ci/v1.15/x86_64/vmlinux-6.1.*`;
-`setup-host.sh` picks the build that matches `uname -m`.
+`setup-host.sh` picks the build that matches `uname -m`. CI's `kvm` job does exactly this on
+GitHub's `ubuntu-24.04` runner (nested KVM, x86_64), with every input pinned by SHA-256
+(`.github/workflows/ci.yml`), and runs the KVM integration tests as root on every pull
+request.
 
 License: Apache-2.0.

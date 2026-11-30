@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,8 +147,18 @@ func TestServesFaultsFromFile(t *testing.T) {
 	if st.Copied != pages/2 || st.Zero != pages/2 || st.Faults != st.Copied+st.Zero+st.Exists {
 		t.Fatalf("stats %+v", st)
 	}
-	if rec := dedup(h.Recorded()); len(rec) != pages || rec[0] != 0 || rec[1] != 4096 {
-		t.Fatalf("recorded %v", rec)
+	// Every page is recorded once. The order is the copy routine's, not the
+	// handler's: on amd64, memmove copies a large buffer's tail first, so the
+	// last page faults first.
+	rec := dedup(h.Recorded())
+	sorted := slices.Sorted(slices.Values(rec))
+	if len(rec) != pages {
+		t.Fatalf("recorded %d pages, want %d: %v", len(rec), pages, rec)
+	}
+	for i, off := range sorted {
+		if off != uint64(i)*4096 {
+			t.Fatalf("recorded offsets %v, want each of 0..%d pages once", sorted, pages-1)
+		}
 	}
 	unix.Close(fd)
 }
