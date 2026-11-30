@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -62,6 +63,30 @@ func TestLayout(t *testing.T) {
 	}
 	if c.MemMiB != 256 || c.UIDBase != 30000 {
 		t.Fatalf("%+v", c)
+	}
+}
+
+// Jails hold session disks and templates hold session memory, so no other
+// local user may walk into them, also when an older run made them 0711.
+func TestMakeDirsRootOnly(t *testing.T) {
+	c := Config{Firecracker: "/opt/fc/firecracker", StateDir: t.TempDir()}
+	if err := os.Mkdir(c.templatesDir(), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(c.templatesDir(), 0o711); err != nil { // whatever the umask
+		t.Fatal(err)
+	}
+	if err := c.makeDirs(); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{c.jailBase(), c.templatesDir()} {
+		fi, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: mode %v, want 0700", d, fi.Mode().Perm())
+		}
 	}
 }
 

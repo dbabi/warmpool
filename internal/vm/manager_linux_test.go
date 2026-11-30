@@ -96,6 +96,10 @@ func integrationManager(t *testing.T) *Manager {
 			StateDir:    "/srv/warmpool/test-state",
 			MaxVMs:      8,
 			MemMiB:      128,
+			// Not warmpoold's (30000 + slot, cgroup warmpool): tests may run
+			// beside a daemon, and no two live microVMs may share a uid.
+			UIDBase:    31000,
+			CgroupName: "warmpool-test",
 		})
 	})
 	if itest.err != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
@@ -74,6 +75,24 @@ func (c *Config) Defaults() {
 
 func (c *Config) jailBase() string     { return filepath.Join(c.StateDir, "jail") }
 func (c *Config) templatesDir() string { return filepath.Join(c.StateDir, "templates") }
+
+// makeDirs creates the jail and templates dirs, root only: jails hold
+// session disks, and templates saved from sessions hold their memory. No
+// other uid walks them. The jailer enters a jail as root before it drops to
+// the microVM's uid, and a jail reaches its template's files through hard
+// links, whose inodes stay 0644.
+func (c *Config) makeDirs() error {
+	for _, d := range []string{c.jailBase(), c.templatesDir()} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+		// MkdirAll keeps the mode of a dir an older run made 0711.
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // TemplateDir is where a template's snapshot files live.
 func (c *Config) TemplateDir(name string) string { return filepath.Join(c.templatesDir(), name) }
