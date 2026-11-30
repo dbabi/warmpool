@@ -58,6 +58,10 @@ through the real API. n = 100 per row and run. Rows ran as interleaved round-rob
 | warm pool, uffd + prefetch + prewarm (paused) | 90 ms | 251 ms | 532 ms | 274 ms | 600 ms |
 | **warm pool, uffd + prefetch + prewarm, running pool, refill hold** | **57 ms** | **146 ms** | **612 ms** | **61 ms** | **119 ms** |
 
+A last check on the final code (commit a34bf75, [`results/latency-v0.1/`](results/latency-v0.1/),
+n = 50 per row, Mac 1-minute load 20-24): cold boot 2549 / 2859 ms (p50 / p99), restore with
+uffd + prefetch 218 / 372 ms, best warm path **44 / 91 ms**.
+
 The best configuration (`warmpoold -backend uffd -prefetch -prewarm -pool-running
 -refill-delay 500ms`) gets a session to its first exec **about 45x faster than a cold boot at
 p50** (57 vs 2,726 ms in v0, 61 vs 2,583 ms earlier). At p99 the factor is 10x in v0
