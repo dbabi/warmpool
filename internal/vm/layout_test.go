@@ -102,3 +102,13 @@ func TestDedupKeepOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionSource(t *testing.T) {
+	if got := SessionSource("0a1b", "base"); got != "session 0a1b from base" {
+		t.Fatal(got)
+	}
+	cold := SessionSource("0a1c", "")
+	if cold != "session 0a1c from a cold boot" || cold == "boot" || ValidName(cold) {
+		t.Fatalf("%q must differ from \"boot\" and from any template name", cold)
+	}
+}

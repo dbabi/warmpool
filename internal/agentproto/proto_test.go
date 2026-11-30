@@ -154,7 +154,8 @@ func TestMaxFileFits(t *testing.T) {
 	// A full-size put request or get response, base64 and all, fits in one
 	// message.
 	data := bytes.Repeat([]byte{0xff}, MaxFile)
-	for _, v := range []any{&Request{Op: OpPut, Path: "/x", Data: data, Mode: 0o644}, &Response{Data: data}} {
+	mode := uint32(0o644)
+	for _, v := range []any{&Request{Op: OpPut, Path: "/x", Data: data, Mode: &mode}, &Response{Data: data}} {
 		if err := Write(io.Discard, v); err != nil {
 			t.Fatalf("%T: %v", v, err)
 		}
@@ -186,5 +187,27 @@ func TestCallRemoteError(t *testing.T) {
 	var re *RemoteError
 	if !errors.As(err, &re) || re.Msg != "nope get" || resp == nil {
 		t.Fatalf("want RemoteError, got %v %v", resp, err)
+	}
+}
+
+func TestPutModeZeroSurvivesTheWire(t *testing.T) {
+	zero := uint32(0)
+	var buf bytes.Buffer
+	if err := Write(&buf, &Request{Op: OpPut, Path: "/x", Mode: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	var got Request
+	if err := Read(&buf, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode == nil || *got.Mode != 0 {
+		t.Fatalf("mode 0 lost on the wire: %v", got.Mode)
+	}
+	buf.Reset()
+	_ = Write(&buf, &Request{Op: OpPut, Path: "/x"})
+	got = Request{}
+	_ = Read(&buf, &got)
+	if got.Mode != nil {
+		t.Fatalf("no mode came back as %v", *got.Mode)
 	}
 }

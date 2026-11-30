@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,5 +55,35 @@ func TestLockHostWaitsForHolder(t *testing.T) {
 		f.Close()
 	case <-time.After(5 * time.Second):
 		t.Fatal("second lock not taken after the first was released")
+	}
+}
+
+func TestTemplateWarning(t *testing.T) {
+	if w := templateWarning("base", "boot"); w != "" {
+		t.Fatalf("own build warned: %q", w)
+	}
+	for _, src := range []string{"session 0a1b from base", "session 0a1c from a cold boot", ""} {
+		w := templateWarning("base", src)
+		if w == "" || !strings.Contains(w, "not built by warmpoold") {
+			t.Fatalf("source %q: %q", src, w)
+		}
+	}
+	if w := templateWarning("base", ""); !strings.Contains(w, "source: unknown") {
+		t.Fatal(w)
+	}
+}
+
+func TestParsePools(t *testing.T) {
+	got, err := parsePools("alt=2,py-3=1", "base")
+	if err != nil || len(got) != 2 || got["alt"] != 2 || got["py-3"] != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got, err := parsePools("", "base"); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	for _, bad := range []string{"alt", "alt=0", "alt=-1", "alt=x", "Alt=1", "a/b=1", "base=2", "alt=1,alt=2", "alt=1,"} {
+		if _, err := parsePools(bad, "base"); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

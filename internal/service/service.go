@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"sync"
 	"time"
@@ -58,12 +59,43 @@ type Launcher interface {
 type Config struct {
 	DefaultTemplate string
 	PoolSize        int
+	// Pools gives other templates a warm pool each, by name, with that
+	// target. PoolSize stays DefaultTemplate's.
+	Pools           map[string]int
 	PoolConcurrency int
 	// RefillDelay holds pool refills after a hit (see pool.Config).
 	RefillDelay time.Duration
+	// Auto, if set, sizes every template's pool by demand (#8). PoolSize
+	// and Pools become floors.
+	Auto        *Auto
 	MaxSessions int
+	// MaxVMs is one VM budget for sessions and every pool (#8, step 4): a
+	// session's VM, a pool VM (ready or being made) and a create's restore
+	// each hold one. Default: MaxSessions plus every pool's target, plus
+	// PoolConcurrency, so nothing waits for one, as before.
+	MaxVMs int
+	// AdmitWait bounds how long a create waits, in FIFO order, for a
+	// session place and a VM; then it gets ErrTooMany. 0 refuses at once,
+	// as before.
+	AdmitWait time.Duration
 	// CreateTimeout bounds restore/boot plus activation.
 	CreateTimeout time.Duration
+}
+
+// Auto is the demand rule for pool targets (DECISIONS.md, #8 step 3).
+type Auto struct {
+	Max    int           // a template's target ceiling (at least its floor); default 4
+	Idle   time.Duration // a pool VM unclaimed this long lowers its target by 1; default 60 s
+	Forget time.Duration // a template with no create this long falls to its floor; default 10 min
+	// Total caps all pools' targets together, so pools cannot take the VM
+	// slots that sessions need; default: the floors plus Max.
+	Total int
+}
+
+// Preparer is a Launcher that must prepare a template before its pool
+// fills, as warmpoold records a missing working set for -prefetch.
+type Preparer interface {
+	Prepare(ctx context.Context, template string) error
 }
 
 // Source says how a session's microVM was obtained.
@@ -122,9 +154,16 @@ const CallSlots = 2
 
 // Service is safe for concurrent use.
 type Service struct {
-	cfg  Config
-	l    Launcher
-	pool *pool.Pool[Machine]
+	cfg    Config
+	l      Launcher
+	shared *pool.Shared
+	places *fair // MaxSessions: sessions, Creates and Destroys in progress
+	units  *fair // MaxVMs
+
+	pmu    sync.Mutex
+	pools  map[string]*pool.Pool[Machine] // by template
+	floors map[string]int                 // targets from PoolSize and Pools
+	demand map[string]*demand             // with Auto: by template
 
 	mu         sync.Mutex
 	sessions   map[string]*Session
@@ -143,9 +182,15 @@ type poolFactory struct {
 	l        Launcher
 	template string
 	timeout  time.Duration // bounds restore + warm, like Create does for claims
+	s        *Service
 }
 
 func (f poolFactory) Create(ctx context.Context) (Machine, error) {
+	// A refill takes a VM only when one is free and no create waits for
+	// one: creates come first.
+	if !f.s.units.tryTake() {
+		return nil, pool.ErrDefer
+	}
 	// The pool's own ctx ends only at Close; a guest that stops answering
 	// during Warm must fail this create (the pool backs off) instead of
 	// pinning a refill worker.
@@ -153,15 +198,61 @@ func (f poolFactory) Create(ctx context.Context) (Machine, error) {
 	defer cancel()
 	m, err := f.l.Restore(ctx, f.template, true)
 	if err != nil {
+		f.s.units.give()
 		return nil, err
 	}
 	if err := m.Warm(ctx); err != nil {
-		_ = m.Destroy()
+		f.s.destroyVM(m)
 		return nil, fmt.Errorf("warm: %w", err)
 	}
 	return m, nil
 }
-func (f poolFactory) Destroy(m Machine) { _ = m.Destroy() }
+
+// Destroy tears a pool VM down and returns its VM.
+func (f poolFactory) Destroy(m Machine) { f.s.destroyVM(m) }
+
+// destroyVM destroys a VM that holds one of MaxVMs, and returns it.
+func (s *Service) destroyVM(m Machine) error {
+	err := m.Destroy()
+	s.units.give()
+	return err
+}
+
+// evict makes room for a create of template that waits for a VM: it
+// destroys the oldest idle pool VM of another template (with Auto, that
+// pool's target drops by one too). It reports whether there was one.
+func (s *Service) evict(template string) bool {
+	var best *pool.Pool[Machine]
+	var bestName string
+	var age time.Duration
+	for name, p := range s.allPools() {
+		if name == template {
+			continue
+		}
+		if a := p.Oldest(); a > age {
+			best, bestName, age = p, name, a
+		}
+	}
+	if best == nil {
+		return false
+	}
+	m, ok := best.Evict()
+	if !ok {
+		return false
+	}
+	if s.cfg.Auto != nil {
+		s.pmu.Lock()
+		if t := best.Stats().Target; t > s.floors[bestName] {
+			best.SetTarget(t - 1)
+			if d := s.demand[bestName]; d != nil {
+				d.want = t - 1
+			}
+		}
+		s.pmu.Unlock()
+	}
+	go func() { _ = s.destroyVM(m) }()
+	return true
+}
 
 // New starts a Service. The pool fills in the background.
 func New(l Launcher, cfg Config) *Service {
@@ -171,29 +262,249 @@ func New(l Launcher, cfg Config) *Service {
 	if cfg.MaxSessions == 0 {
 		cfg.MaxSessions = 16
 	}
-	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}}
+	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}, pools: map[string]*pool.Pool[Machine]{}}
+	s.places = newFair(cfg.MaxSessions)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	if cfg.PoolSize > 0 && cfg.DefaultTemplate != "" {
-		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate, cfg.CreateTimeout},
-			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
+	targets := map[string]int{}
+	for name, n := range cfg.Pools {
+		targets[name] = n
+	}
+	if cfg.DefaultTemplate != "" {
+		targets[cfg.DefaultTemplate] = cfg.PoolSize
+	}
+	// With more than one pool, one refill cap and one hold cover them all,
+	// so one template's refill does not compete with a VM just claimed from
+	// another. A lone pool keeps its own, as before #8.
+	if len(cfg.Pools) > 0 || cfg.Auto != nil {
+		s.shared = pool.NewShared(cfg.PoolConcurrency, cfg.RefillDelay)
+	}
+	s.floors = targets
+	if s.cfg.MaxVMs <= 0 {
+		s.cfg.MaxVMs = cfg.MaxSessions + max(cfg.PoolConcurrency, 1)
+		for _, n := range targets {
+			s.cfg.MaxVMs += n
+		}
+		if cfg.Auto != nil && cfg.Auto.Total > 0 {
+			s.cfg.MaxVMs += max(0, cfg.Auto.Total-sum(targets))
+		}
+	}
+	s.units = newFair(s.cfg.MaxVMs)
+	for name, n := range targets {
+		if n > 0 {
+			s.pools[name] = s.newPool(name, n)
+		}
+	}
+	if a := cfg.Auto; a != nil {
+		if a.Max <= 0 {
+			a.Max = 4
+		}
+		if a.Idle <= 0 {
+			a.Idle = time.Minute
+		}
+		if a.Forget <= 0 {
+			a.Forget = 10 * time.Minute
+		}
+		if a.Total <= 0 {
+			a.Total = a.Max
+			for _, n := range targets {
+				a.Total += n
+			}
+		}
+		s.demand = map[string]*demand{}
+		now := time.Now()
+		for name := range s.pools {
+			s.demand[name] = &demand{last: now, prepared: true}
+		}
+		s.wg.Add(1)
+		go s.size()
 	}
 	return s
 }
 
-// PoolStats reports warm pool counters (zero value without a pool).
-func (s *Service) PoolStats() pool.Stats {
-	if s.pool == nil {
-		return pool.Stats{}
+func sum(m map[string]int) int {
+	n := 0
+	for _, v := range m {
+		n += v
 	}
-	return s.pool.Stats()
+	return n
 }
 
-// WaitPool blocks until the pool is full.
-func (s *Service) WaitPool(ctx context.Context) error {
-	if s.pool == nil {
-		return nil
+func (s *Service) newPool(template string, target int) *pool.Pool[Machine] {
+	return pool.New[Machine](poolFactory{s.l, template, s.cfg.CreateTimeout, s},
+		pool.Config{Target: target, Concurrency: s.cfg.PoolConcurrency, RefillDelay: s.cfg.RefillDelay, Shared: s.shared})
+}
+
+// demand is one template's recent use, with Auto.
+type demand struct {
+	last      time.Time // last auto-mode create
+	want      int       // target that misses asked for while unprepared
+	prepared  bool      // its working set may be loaded (Preparer done)
+	preparing bool
+	failedAt  time.Time // last failed Prepare
+}
+
+// ceiling is a template's highest target with Auto.
+func (s *Service) ceiling(template string) int {
+	return max(s.cfg.Auto.Max, s.floors[template])
+}
+
+// autoPool records a create of template and returns its pool, making one
+// (empty) on its first create. With a Preparer the new pool stays at 0
+// until the template is prepared.
+func (s *Service) autoPool(template string) *pool.Pool[Machine] {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	d := s.demand[template]
+	if d == nil {
+		_, needs := s.l.(Preparer)
+		d = &demand{prepared: !needs}
+		s.demand[template] = d
 	}
-	return s.pool.WaitReady(ctx, s.cfg.PoolSize)
+	d.last = time.Now()
+	p := s.pools[template]
+	if p == nil && s.ctx.Err() == nil {
+		p = s.newPool(template, s.floors[template])
+		s.pools[template] = p
+	}
+	return p
+}
+
+// missed raises template's target by one after a miss, up to its ceiling.
+func (s *Service) missed(template string, p *pool.Pool[Machine]) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	d := s.demand[template]
+	// While the template is unprepared its target stays 0, so count up
+	// from what earlier misses asked for.
+	cur := max(p.Stats().Target, d.want)
+	sum := 0
+	for name, q := range s.pools {
+		if name != template {
+			sum += q.Stats().Target
+		}
+	}
+	if cur >= s.ceiling(template) || sum+cur >= s.cfg.Auto.Total {
+		return // at the ceiling, or all pools together are at Total
+	}
+	d.want = cur + 1
+	if d.prepared {
+		p.SetTarget(d.want)
+		return
+	}
+	if !d.preparing && time.Since(d.failedAt) >= time.Minute && s.ctx.Err() == nil {
+		d.preparing = true
+		s.wg.Add(1)
+		go s.prepare(template, p)
+	}
+}
+
+func (s *Service) prepare(template string, p *pool.Pool[Machine]) {
+	defer s.wg.Done()
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+	err := s.l.(Preparer).Prepare(ctx, template)
+	cancel()
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	d := s.demand[template]
+	d.preparing = false
+	if err != nil {
+		d.failedAt = time.Now()
+		log.Printf("service: preparing template %s for its pool: %v (it restores on demand meanwhile)", template, err)
+		return
+	}
+	d.prepared = true
+	p.SetTarget(d.want)
+}
+
+// size lowers targets that demand no longer needs: by one when a pool's
+// oldest VM went unclaimed for Idle, and to the floor after Forget without
+// a create.
+func (s *Service) size() {
+	defer s.wg.Done()
+	a := s.cfg.Auto
+	tick := time.NewTicker(max(min(a.Idle, a.Forget)/4, 100*time.Millisecond))
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		// Decide under pmu, then lower outside it: lowering destroys VMs,
+		// and a create must not wait for that.
+		type lower struct {
+			p *pool.Pool[Machine]
+			n int
+		}
+		var todo []lower
+		s.pmu.Lock()
+		for name, p := range s.pools {
+			floor, d := s.floors[name], s.demand[name]
+			cur := p.Stats().Target
+			n := cur
+			switch {
+			case cur <= floor:
+				continue
+			case d != nil && time.Since(d.last) >= a.Forget:
+				n = floor
+			case p.Oldest() >= a.Idle:
+				n = cur - 1
+			default:
+				continue
+			}
+			if d != nil {
+				d.want = n
+			}
+			todo = append(todo, lower{p, n})
+		}
+		s.pmu.Unlock()
+		for _, l := range todo {
+			l.p.SetTarget(l.n)
+		}
+	}
+}
+
+// PoolStats reports the default template's pool (zero value without one).
+func (s *Service) PoolStats() pool.Stats {
+	if p := s.pool(s.cfg.DefaultTemplate); p != nil {
+		return p.Stats()
+	}
+	return pool.Stats{}
+}
+
+func (s *Service) pool(template string) *pool.Pool[Machine] {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return s.pools[template]
+}
+
+func (s *Service) allPools() map[string]*pool.Pool[Machine] {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	out := make(map[string]*pool.Pool[Machine], len(s.pools))
+	for name, p := range s.pools {
+		out[name] = p
+	}
+	return out
+}
+
+// PoolsStats reports every template's pool, by template.
+func (s *Service) PoolsStats() map[string]pool.Stats {
+	out := map[string]pool.Stats{}
+	for name, p := range s.allPools() {
+		out[name] = p.Stats()
+	}
+	return out
+}
+
+// WaitPool blocks until every pool is full.
+func (s *Service) WaitPool(ctx context.Context) error {
+	for _, p := range s.allPools() {
+		if err := p.WaitReady(ctx, p.Stats().Target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Create starts a session.
@@ -208,13 +519,30 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 		return nil, fmt.Errorf("%w: mode %q", ErrBadRequest, mode)
 	}
 	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, ErrShuttingDown
+	}
+	start := time.Now()
+	deadline := start.Add(s.cfg.AdmitWait)
+	// The wait for a place ends with Close too.
+	actx, acancel := context.WithCancel(ctx)
+	defer acancel()
+	defer context.AfterFunc(s.ctx, acancel)()
+	if err := s.places.take(actx, deadline, nil); err != nil {
+		return nil, s.shutdownErr(s.admitErr(err))
+	}
+	placeHeld := true
+	defer func() {
+		if placeHeld {
+			s.places.give()
+		}
+	}()
+	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return nil, ErrShuttingDown
-	}
-	if len(s.sessions)+s.pending+s.destroying >= s.cfg.MaxSessions {
-		s.mu.Unlock()
-		return nil, ErrTooMany
 	}
 	s.pending++
 	s.wg.Add(1)
@@ -230,19 +558,18 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
-	start := time.Now()
-	m, src, err := s.obtain(ctx, template, mode)
+	m, src, err := s.obtain(ctx, template, mode, deadline)
 	if err != nil {
-		return nil, s.shutdownErr(err)
+		return nil, s.shutdownErr(s.admitErr(err))
 	}
 	if src != SourceCold {
 		if err := m.Resume(ctx); err != nil {
-			_ = m.Destroy()
+			_ = s.destroyVM(m)
 			return nil, s.shutdownErr(fmt.Errorf("resume: %w", err))
 		}
 	}
 	if err := m.Init(ctx); err != nil {
-		_ = m.Destroy()
+		_ = s.destroyVM(m)
 		return nil, s.shutdownErr(fmt.Errorf("init: %w", err))
 	}
 	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m,
@@ -255,12 +582,30 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		_ = m.Destroy()
+		_ = s.destroyVM(m)
 		return nil, ErrShuttingDown
 	}
 	s.sessions[sess.ID] = sess
 	s.mu.Unlock()
+	placeHeld = false // the session holds it until its Destroy
 	return sess, nil
+}
+
+// errNoRoom is a FIFO wait that reached its deadline.
+var errNoRoom = errors.New("no room")
+
+// admitErr turns a wait for a place or a VM that ran out into ErrTooMany.
+func (s *Service) admitErr(err error) error {
+	if errors.Is(err, errNoRoom) {
+		return ErrTooMany
+	}
+	return err
+}
+
+// vm takes one of MaxVMs for a create of template, waiting in FIFO order
+// until deadline. Waiting first takes another template's idle pool VM.
+func (s *Service) vm(ctx context.Context, template string, deadline time.Time) error {
+	return s.units.take(ctx, deadline, func() { s.evict(template) })
 }
 
 // shutdownErr reports a failed Create as ErrShuttingDown once Close has
@@ -273,26 +618,50 @@ func (s *Service) shutdownErr(err error) error {
 	return err
 }
 
-func (s *Service) obtain(ctx context.Context, template string, mode Mode) (Machine, Source, error) {
+func (s *Service) obtain(ctx context.Context, template string, mode Mode, deadline time.Time) (Machine, Source, error) {
+	// restore makes a VM on demand; a pool hit brings its own.
+	restore := func(src Source) (Machine, Source, error) {
+		if err := s.vm(ctx, template, deadline); err != nil {
+			return nil, src, err
+		}
+		var m Machine
+		var err error
+		if src == SourceCold {
+			m, err = s.l.Boot(ctx)
+		} else {
+			m, err = s.l.Restore(ctx, template, true)
+		}
+		if err != nil {
+			s.units.give()
+		}
+		return m, src, err
+	}
 	switch {
 	case mode == ModeCold:
-		m, err := s.l.Boot(ctx)
-		return m, SourceCold, err
-	case mode == ModeAuto && s.pool != nil && template == s.cfg.DefaultTemplate:
-		m, hit, err := s.pool.TryGet()
+		return restore(SourceCold)
+	case mode == ModeAuto && (s.cfg.Auto != nil || s.pool(template) != nil):
+		p := s.pool(template)
+		if s.cfg.Auto != nil {
+			p = s.autoPool(template)
+		}
+		if p == nil { // shutting down
+			return nil, SourceRestore, ErrShuttingDown
+		}
+		m, hit, err := p.TryGet()
 		if err != nil {
 			return nil, SourceWarm, err
 		}
 		if hit {
 			return m, SourceWarm, nil
 		}
+		if s.cfg.Auto != nil {
+			s.missed(template, p)
+		}
 		// Miss: restore for this request without Warm, which would put the
 		// pool's prewarm (and a pause) on the request path.
-		m, err = s.l.Restore(ctx, template, true)
-		return m, SourceRestore, err
+		return restore(SourceRestore)
 	default:
-		m, err := s.l.Restore(ctx, template, true)
-		return m, SourceRestore, err
+		return restore(SourceRestore)
 	}
 }
 
@@ -476,7 +845,7 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 }
 
 // PutFile writes a file in a session.
-func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
+func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode *uint32) error {
 	return s.with(ctx, id, false, func(sess *Session) error {
 		_, _, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
 		return err
@@ -506,6 +875,12 @@ func (s *Service) Snapshot(ctx context.Context, id, template string) error {
 	if template == "" || s.l.HasTemplate(template) {
 		return fmt.Errorf("%w: template name %q empty or taken", ErrBadRequest, template)
 	}
+	// The default template is the pool's. A free default name means the
+	// daemon builds it at its next start; a client's state saved there would
+	// be served to every pool VM instead (#25).
+	if template == s.cfg.DefaultTemplate {
+		return fmt.Errorf("%w: %q is the pool's template name; pick another", ErrBadRequest, template)
+	}
 	return s.with(ctx, id, true, func(sess *Session) error {
 		ctx, cancel := sess.opContext(ctx, opTimeout)
 		defer cancel()
@@ -532,11 +907,12 @@ func (s *Service) Destroy(id string) error {
 		s.mu.Lock()
 		s.destroying--
 		s.mu.Unlock()
+		s.places.give()
 	}()
 	sess.cancel()
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return sess.m.Destroy()
+	return s.destroyVM(sess.m)
 }
 
 // Close destroys every session and the pool. It cancels pending Creates and
@@ -558,7 +934,7 @@ func (s *Service) Close() {
 	wg.Wait()
 	// No Add can follow: closed stops Creates, and the map is now empty.
 	s.wg.Wait()
-	if s.pool != nil {
-		s.pool.Close()
+	for _, p := range s.allPools() {
+		p.Close()
 	}
 }

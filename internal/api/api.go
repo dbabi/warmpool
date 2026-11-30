@@ -29,11 +29,12 @@ type Service interface {
 	Get(id string) (*service.Session, error)
 	List() []*service.Session
 	Exec(ctx context.Context, id string, r service.ExecRequest) (*service.ExecResult, error)
-	PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error
+	PutFile(ctx context.Context, id, path string, data []byte, mode *uint32) error
 	GetFile(ctx context.Context, id, path string) ([]byte, error)
 	Snapshot(ctx context.Context, id, template string) error
 	Destroy(id string) error
 	PoolStats() pool.Stats
+	PoolsStats() map[string]pool.Stats
 }
 
 // TemplateLister lists templates for GET /v1/templates.
@@ -50,12 +51,14 @@ const MaxFile = 16 << 20
 // the size (DECISIONS.md, "Guest memory").
 const MaxJSON = 16 << 20
 
-// Handler returns the API mux.
-func Handler(s Service, templates TemplateLister) http.Handler {
+// Handler returns the API mux. A request's Host must be a loopback name or
+// one of hosts (the mutual TLS listener's address, #8).
+func Handler(s Service, templates TemplateLister, hosts ...string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "sessions": len(s.List())})
+		// "pool" is the default template's, as before; "pools" has every template's.
+		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "sessions": len(s.List())})
 	})
 	mux.HandleFunc("GET /v1/templates", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, templates())
@@ -113,28 +116,39 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 		writeJSON(w, http.StatusOK, newExecResponse(res))
 	})
 	mux.HandleFunc("PUT /v1/sessions/{id}/files", func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Query().Get("path")
-		mode := uint64(0o644)
+		path, ok := utf8Path(w, r)
+		if !ok {
+			return
+		}
+		// No mode: the agent keeps an existing regular file's mode, else 0644.
+		// mode=0 is a real mode (0000).
+		var mode *uint32
 		if m := r.URL.Query().Get("mode"); m != "" {
-			var err error
-			if mode, err = strconv.ParseUint(m, 8, 32); err != nil || mode > 0o777 {
+			v, err := strconv.ParseUint(m, 8, 32)
+			if err != nil || v > 0o777 {
 				writeErr(w, service.ErrBadRequest)
 				return
 			}
+			u := uint32(v)
+			mode = &u
 		}
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxFile))
 		if err != nil {
 			http.Error(w, "body too large or unreadable", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if err := s.PutFile(r.Context(), r.PathValue("id"), path, data, uint32(mode)); err != nil {
+		if err := s.PutFile(r.Context(), r.PathValue("id"), path, data, mode); err != nil {
 			writeErr(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/sessions/{id}/files", func(w http.ResponseWriter, r *http.Request) {
-		data, err := s.GetFile(r.Context(), r.PathValue("id"), r.URL.Query().Get("path"))
+		path, ok := utf8Path(w, r)
+		if !ok {
+			return
+		}
+		data, err := s.GetFile(r.Context(), r.PathValue("id"), path)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -163,7 +177,7 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 	// text/plain or form body), and the Host check passes it when the page
 	// targets 127.0.0.1 directly. CrossOriginProtection rejects it by
 	// Sec-Fetch-Site or Origin; curl and the Go client send neither header.
-	return localOnly(http.NewCrossOriginProtection().Handler(mux))
+	return localOnly(http.NewCrossOriginProtection().Handler(mux), hosts...)
 }
 
 // execRequest is service.ExecRequest on the wire. A JSON string carries
@@ -226,22 +240,108 @@ func useB64(s string) bool {
 	return n > 2*base64.StdEncoding.EncodedLen(len(s))
 }
 
-// localOnly rejects requests whose Host is not a loopback name, so a web
-// page cannot reach a TCP listener through DNS rebinding.
-func localOnly(h http.Handler) http.Handler {
+// localOnly rejects requests whose Host is not a loopback name or one of
+// extra, so a web page cannot reach a TCP listener through DNS rebinding.
+func localOnly(h http.Handler, extra ...string) http.Handler {
+	allowed := map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true, "warmpool": true}
+	for _, e := range extra {
+		allowed[e] = true
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if hh, _, err := net.SplitHostPort(host); err == nil {
 			host = hh
 		}
-		switch host {
-		case "localhost", "127.0.0.1", "::1", "warmpool":
-		default:
+		if !allowed[host] {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// utf8Rule is the 400 text for bytes a JSON string cannot carry.
+const utf8Rule = "path, argv, env, dir and stdin must be UTF-8, with no lone surrogate escapes (\\udc00-\\udfff without a pair); only stdin has an exact form, stdin_b64"
+
+// utf8Path returns the files API's path query, or answers 400 when it is not
+// UTF-8: the agent protocol carries it as a JSON string, which would turn
+// each invalid byte into U+FFFD, so distinct names would collide.
+func utf8Path(w http.ResponseWriter, r *http.Request) (string, bool) {
+	p := r.URL.Query().Get("path")
+	if !utf8.ValidString(p) {
+		http.Error(w, utf8Rule, http.StatusBadRequest)
+		return "", false
+	}
+	return p, true
+}
+
+// loneSurrogate reports whether a JSON text has a \u escape of a surrogate
+// (U+D800-U+DFFF) that is not a high surrogate directly followed by an
+// escaped low one. encoding/json decodes such an escape to U+FFFD. It scans
+// strings only, and skips other escapes, so "\\udcff" (an escaped
+// backslash, then text) is not an escape.
+func loneSurrogate(b []byte) bool {
+	hex4 := func(i int) (rune, bool) {
+		if i+4 > len(b) {
+			return 0, false
+		}
+		var r rune
+		for _, c := range b[i : i+4] {
+			r <<= 4
+			switch {
+			case c >= '0' && c <= '9':
+				r |= rune(c - '0')
+			case c >= 'a' && c <= 'f':
+				r |= rune(c-'a') + 10
+			case c >= 'A' && c <= 'F':
+				r |= rune(c-'A') + 10
+			default:
+				return 0, false
+			}
+		}
+		return r, true
+	}
+	in := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if !in {
+			if c == '"' {
+				in = true
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			in = false
+		case '\\':
+			if i+1 >= len(b) {
+				return false
+			}
+			if b[i+1] != 'u' {
+				i++ // a one-character escape, \\ included
+				continue
+			}
+			r, ok := hex4(i + 2)
+			if !ok {
+				return false // malformed: the decoder reports it
+			}
+			i += 5
+			switch {
+			case r >= 0xDC00 && r <= 0xDFFF:
+				return true // a low surrogate with no high one before it
+			case r >= 0xD800 && r <= 0xDBFF:
+				if i+6 >= len(b) || b[i+1] != '\\' || b[i+2] != 'u' {
+					return true
+				}
+				lo, ok := hex4(i + 3)
+				if !ok || lo < 0xDC00 || lo > 0xDFFF {
+					return true
+				}
+				i += 6
+			}
+		}
+	}
+	return false
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bool {
@@ -255,10 +355,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bo
 		http.Error(w, "reading body: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
-	// encoding/json would turn each byte that is not UTF-8 into U+FFFD:
-	// the data is lost, and it triples on the way to the agent.
-	if !utf8.Valid(body) {
-		http.Error(w, "request body is not UTF-8 (send such stdin as stdin_b64)", http.StatusBadRequest)
+	// encoding/json would turn each byte that is not UTF-8 into U+FFFD, and
+	// a \u escape of a lone surrogate too: the data is lost (two names
+	// collide), and invalid bytes triple on the way to the agent.
+	if !utf8.Valid(body) || loneSurrogate(body) {
+		http.Error(w, utf8Rule, http.StatusBadRequest)
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -288,8 +389,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, service.ErrBadRequest), errors.As(err, &re):
 		code = http.StatusBadRequest
-	case errors.Is(err, service.ErrTooMany), errors.Is(err, service.ErrShuttingDown),
-		errors.Is(err, vm.ErrNoSlots), errors.Is(err, pool.ErrClosed):
+	case errors.Is(err, service.ErrTooMany), errors.Is(err, vm.ErrNoSlots):
+		// Full: a session or a VM may free up soon.
+		code = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "1")
+	case errors.Is(err, service.ErrShuttingDown), errors.Is(err, pool.ErrClosed):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout

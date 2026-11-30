@@ -8,7 +8,11 @@ Each entry: what was decided, and why. Newest last.
 one VM of its own at a time (4 vCPUs, 6 GiB), started only when at least 25% of memory is
 free, and stopped when not in use. Its VMs, containers and temp files are named
 `warmpool*`. It never stops or kills VMs, containers or processes it did not start. Its own
-listeners use 127.0.0.1:18150-18159 or Unix sockets. The project stays under 30 GB of disk.
+listeners use 127.0.0.1:18150-18159 or Unix sockets. With egress on (#6), warmpoold also
+listens on 172.16.0.1:18151 and 172.16.0.1:18152 inside each session's network namespace,
+and nowhere else: only that session's guest can reach them (2026-11-30, "Egress").
+`warmpool isolation -egress` (rollout step W5) will list the listeners in the host namespace
+and in every session namespace. The project stays under 30 GB of disk.
 Probes and tests touch only this machine and its own sandboxes, with fake credentials
 and capped resource tests. Scripts refer to this as "the shared-host rule".
 
@@ -109,8 +113,18 @@ is already in Firecracker's memory. A claim plus first exec made 1,654 such exit
 each under nesting. Prewarm resumes each restored pool VM, runs `vm.WarmupCommands` (what
 the working set was recorded with), then pauses it. Those exits happen before the claim, and
 claim plus first exec fell to 74 (`results/kvm-exits/`). Cost: about 0.5 s of guest CPU per
-refill, off the claim path. The warm-up runs only fixed commands, before any client is
-involved. Init still reseeds the RNG and sets the clock at the claim.
+refill, off the claim path. Init still reseeds the RNG and sets the clock at the claim.
+Trust model: the warm-up commands are fixed, but they run inside the template's state. In a
+template warmpoold built, that is its own image. In a template saved from a session
+(`POST /v1/sessions/{id}/snapshot`, then `-template`), the session's binaries and files
+decide whether `true`, `sh`, `ls` and `cat` succeed and how long they take, just as they do
+for every session restored from it. The host bounds the wait: each warm-up exec gets a 30 s
+agent timeout, each pool create (restore + prewarm) `CreateTimeout`, and the startup
+working-set recording 2 min, after which warmpoold exits. `source` in meta.json tells a
+saved template apart from warmpoold's own build (`vm.SessionSource`, #14). Templates saved
+before #14 may still say `"boot"`. A client snapshot may not take the daemon's default
+template name, and warmpoold warns at startup when its pool template was not built by itself
+(#25): otherwise one client's saved state could become every pool VM's.
 
 **Keep pool VMs running (`-pool-running`).** A pool VM that waited paused for 2 s or more
 took 103-190 ms in its first agent call; one claimed after 0.2 s took 63-69 ms
@@ -171,7 +185,10 @@ the `warmpool` cgroup and the default socket.
 **Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
 use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
 request can send `stdin_b64` instead of `stdin`, and a request body that is not UTF-8 gets a
-400 instead of silent corruption. A response sends a stream as `stdout_b64` or `stderr_b64`
+400 instead of silent corruption. So does a `\u` escape of a lone surrogate, which
+encoding/json would also decode to U+FFFD, and a files `path` that is not UTF-8: two
+distinct names would otherwise reach the guest as the same one (#11). Path, argv, env and
+dir must be UTF-8; only stdin has an exact form. A response sends a stream as `stdout_b64` or `stderr_b64`
 (base64, exact bytes), with `""` as its text, when the stream is not UTF-8, or when it is over
 64 KiB and its JSON text would be over twice its base64: JSON spends 6 bytes on a control byte
 (`\u0000`), so 8 MiB of NULs would be a 48 MiB string. Other UTF-8 stays text even when
@@ -234,10 +251,12 @@ VM within 5 s, restarts it and reruns the lost chunk.
 rootfs they were built from, and warmpoold reuses any template it finds. So
 `scripts/build.sh` deletes `base`, warmpoold's default `-template`, when its meta.json says
 `"source": "boot"`; warmpoold builds it again from the new image on its next start. Every
-other template stays, with a warning that it holds the old agent and rootfs. The source
-field cannot tell warmpoold's own builds from a client's state: a client's snapshot of a
-cold-mode session also says `"boot"`, and that state cannot be rebuilt. A template built
-with another `-template` is deleted by hand.
+other template stays, with a warning that it holds the old agent and rootfs. Only
+warmpoold's own build writes `"boot"`. A client's snapshot of a session writes
+`session <id> from <template>`, or `session <id> from a cold boot` for a cold-mode session
+(`vm.SessionSource`), so build.sh never deletes client state it cannot rebuild. Templates
+saved before #14 may still say `"boot"` for a cold-mode session. A template built with
+another `-template` is deleted by hand.
 
 **Bench chunks record their template, and an out dir holds one template.** Rebuilding
 `base` from the same binaries gives a new snapshot, and claim latency differs between such
@@ -336,3 +355,170 @@ every error response would copy. The error is cut, not refused, because a real o
 "not found in PATH" quotes argv[0], which may be 2 MiB, and stays a 400. So what the host keeps
 of a reply, and copies and re-encodes for the API, is bounded by those caps, not by what the
 guest sends; only decoding one reply is bounded by `MaxMessage` alone.
+
+**Pooled VMs share template pages through the File backend; KSM is dropped (#7).** uffd
+copies every page a guest touches into the Firecracker process, so a warm-best VM
+(`-backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms`) holds 8.7 MiB of
+anonymous memory that nothing shares: PSS 11.1 MiB, 71-83 VMs per GiB of MemAvailable at
+`-pool 16` (`results/memory-2026-11-30/`, two runs, `-mem 256`). Two ways to share were
+measured against it:
+- **The File backend with a running pool** (`-backend file -prewarm -pool-running
+  -refill-delay 500ms`). Firecracker maps the template file `MAP_PRIVATE`, so a page the
+  guest only reads stays in the file's page cache, mapped by every VM of the template: 3.1
+  MiB anonymous and PSS 6.5 MiB per VM at pool 16, 118-161 VMs per GiB. Ready to first exec
+  in one interleaved run (n = 100 each): p50 62.3 ms against warm-best's 43.8 at pool 4,
+  67.2 against 43.3 at pool 16; p99 124.0 against 133.1, and 156.2 against 158.2.
+- **KSM** (`prctl(PR_SET_MEMORY_MERGE)` in warmpoold, which the jailer and Firecracker keep
+  across exec and the jailer's setuid on kernel 6.8, plus ksmd on). It cut the anonymous memory
+  charged per VM to 2.2-2.4 MiB at pool 16, for 3.3-4.8 s of ksmd CPU per pool fill. But claims got 13x
+  slower: p50 567.6 and 798.6 ms, p99 about 3 s. Merging a page remaps it, and KVM drops its
+  stage-2 mapping, which undoes prewarm: a claim after 20 s took 439 guest faults instead of
+  26. Nor can warmpool keep a session's pages out of it. The prctl marks the whole process;
+  `MADV_UNMERGEABLE` acts only on the caller's own memory, and `process_madvise` does not
+  take it. So any session's page can merge with another session's equal page, and a guest
+  that times its writes can learn that another session holds that content. The `-ksm` flag
+  used for the measurement (6624687) is removed.
+
+The pool flags stay off by default. warm-best stays the config for latency. The File
+backend with a running pool is the config for density: 1.7-1.9x the VMs per GiB for 18-24
+ms more at p50 and the same p99. VMs of one template then share only pages that none of
+them has written: a write gives the writer a private copy, which is never shared again. A
+guest can still time cache hits on the shared template pages (Flush+Reload) to learn which
+of them other VMs touch, but no session's own data is ever on a shared page. uffd shares
+nothing but the kernel's zero page. With these flags the isolation check passes all 7
+checks with 8 sessions (`results/isolation/2026-11-30-n8-file-running.txt`). MemAvailable
+is a noisy measure for small pools (warm-best at pool 4 dropped it by 85 and by 17 MiB in
+two runs), while PSS and anonymous memory agree across runs to 0.2 MiB.
+
+**Egress: each session's tap, relayed to agent-gateway (#6, W0; design in
+`docs/design/egress.md`).** A guest reaches two endpoints on the gateway address its `ip=`
+argument already gives it: 172.16.0.1:18151 (a CONNECT proxy) and 172.16.0.1:18152 (the model
+API). warmpoold binds their sockets inside the session's netns at refill and calls `listen()`
+at the claim, after Init. So a pool VM, and code resumed from a client's saved template, meets
+a closed port, and no key exists before the claim. warmpoold copies each connection byte for
+byte to the session's own Unix sockets on agent-gateway. agent-gateway runs beside it as an
+unprivileged user, holds the real keys, and accepts on a session's socket only that
+session's placeholder key. warmpoold parses nothing, holds no real key, and never starts the
+gateway. Each connection's identity comes from the endpoint it arrived on: its netns, then a
+socket path warmpoold builds from the VM id. So a key copied into a saved template does not
+work from a clone. Rejected:
+- vsock: it needs a TCP forwarder in the guest, so new templates, and every template a
+  client saved lacks it. Firecracker also resets vsock at `POST /snapshot`, which would cut
+  every tunnel.
+- A route or NAT out of the netns with a filter: allowlists name hosts, CDNs share
+  addresses, and the guest would need DNS and a real key.
+- A broker inside warmpoold, adapted from agent-gateway: root would parse guest HTTP and TLS
+  and hold the real keys.
+
+**The listener rule gains the session endpoints.** The rule above named only 127.0.0.1 and
+Unix sockets. The two endpoints are neither, so the rule now says so in writing. A socket
+made in netns `warmpool-<id>` exists only there. That netns holds only lo and tap0, nothing
+is routed in or out, and Lima forwards no port, so only that one guest, and root processes
+that enter the netns, can reach it. That is narrower than loopback, which every process in
+the Lima VM can reach. The cost is attack surface for guest code: the relay, which parses
+nothing and answers only fixed refusal bytes, and agent-gateway, which parses every request
+(design, sections 7.3 and 7.9). Root warmpoold dials paths in a dir that the gateway's uid
+owns. So after each dial it requires `SO_PEERCRED` to be the gateway's uid, never 0;
+otherwise a gateway bug could link a socket to warmpoold's own API.
+
+**agent-gateway prerequisites are hard ones.** warmpoold registers no session with a gateway
+whose `hello` lacks any of these features:
+- `admin`: agent-gateway#15, amended so that the caller picks the key, which survives a
+  gateway restart.
+- `session_sockets`: per-session sockets that accept only their own key.
+- `deny_bounds`: agent-gateway#28, plus rotation of the audit log.
+- `body_shares`: agent-gateway#29.
+- `own_addrs`: refuse the host's own addresses and denied prefixes.
+
+The relay bounds connections, not requests. Without `deny_bounds` and `body_shares`, one
+guest could fill the audit disk or stall every session's model calls.
+
+**Netns work switches the thread back.** `internal/egress` runs code in a session's netns on
+a locked thread. It switches that thread back to the host netns before it unlocks it.
+Leaving the thread locked so that Go would end it (the design's first text) fails on the
+main thread: Go parks the main thread instead of ending it, and a main thread parked in a
+session's netns keeps that netns alive. That showed up in 1 of 5 `-race` runs of the
+root-only test.
+
+**Each template can have its own warm pool (#8, step 1).** `-pools name=n,name=n` gives
+other templates a warm pool each. `-pool` stays the size of `-template`'s pool, so with no
+`-pools` warmpoold runs exactly as before. An auto-mode create claims from its own
+template's pool; a template with no pool restores on demand, as before. A `-pools`
+template must exist at startup, because only a client snapshot makes one: warmpoold does
+not build it. The same startup checks apply to it as to `-template`: its size must match
+`-mem`, warmpoold warns when it was saved from a session, and with `-prefetch` its working
+set is recorded before its pool fills. `GET /v1/stats` keeps `pool` as the default
+template's pool, which the client and the scripts read, and adds `pools` with every
+template's. `warmpool isolation` counts the VMs of every pool, or its teardown check would
+fail once a second pool holds VMs. This step keeps fixed targets, one refill hold and
+concurrency cap per pool, and a VM cap that adds up every pool. A shared refill cap and
+hold, demand-driven targets and one VM budget are the next steps of #8.
+
+**Pools share one refill cap and one hold (#8, step 2).** With `-pools`, `-pool-concurrency`
+caps restores in flight across all pools, and `-refill-delay` holds every pool's refills
+after a hit in any of them. So one template's refill does not run beside a VM just claimed
+from another: a refill with `-prewarm` runs guest code for about 0.5 s. A pool that missed,
+or whose hit emptied it, still refills at once, past the hold, until it is full again; the
+one pool had that rule before. With no `-pools`, the one pool keeps its own cap and hold,
+on the same code path as before. A freed slot wakes every pool, and the first to run takes
+it. No pool has priority yet; the demand-driven targets of step 3 decide how much each pool
+asks for.
+
+**Pool targets can follow demand (`-pool-auto`, #8, step 3).** With `-pool-auto`, a template
+gets a pool on its first auto-mode create, and every pool's target moves within bounds:
+- A miss raises that template's target by one, up to `-pool-max` (default 4). So a burst of
+  n creates on a template with no pool asks for min(n, 4) VMs, and steady claims that hit
+  change nothing.
+- A pool VM unclaimed for `-pool-idle` (default 60 s) lowers its pool's target by one, and
+  that VM is destroyed.
+- A template with no create for `-pool-forget` (default 10 min) falls to its floor.
+- Floors are `-pool` for `-template` and the `-pools` targets; every other template's floor
+  is 0. A template's ceiling is the larger of its floor and `-pool-max`.
+- `-pool-total` caps all pools' targets together (default `-pool` plus `-pools` plus
+  `-pool-max`), and the VM cap counts it, so pools cannot take the slots sessions need. A
+  miss that would pass it raises nothing.
+
+A new pool stays at target 0 until its template is prepared: with `-prefetch`, warmpoold
+records a missing working set first, as at startup, and a create restores on demand
+meanwhile. A failed preparation is retried at the next miss after a minute. The sizer
+checks every quarter of the shorter of `-pool-idle` and `-pool-forget`. It decides under
+the pools' lock and destroys VMs outside it, so a create never waits for a teardown.
+Without `-pool-auto` nothing here runs, and the targets stay fixed. Taking another
+template's idle pool VM when no slot is free, and queueing creates, are step 4.
+
+**One VM budget, eviction, and admission in arrival order (#8, step 4).** `-max-vms` is one
+budget for sessions and every pool. A session's VM, a pool VM (ready or being made) and a
+create's restore each hold one unit. The default is `-max-sessions`, plus every pool's
+target (or `-pool-total`), plus `-pool-concurrency`. So with none of the new flags no
+create or refill ever waits for a unit, as before. warmpoold's microVM cap is one more
+than the budget, because a working-set recording runs outside it.
+- A create that finds no free unit first takes the oldest idle pool VM of another template.
+  With `-pool-auto`, that pool's target also drops by one. A pool hit brings its own unit.
+- A refill takes a unit only when one is free and no create is waiting, so creates come
+  first. A refill that cannot get one returns `pool.ErrDefer`: the pool tries again in
+  50 ms, without counting a failure or backing off further.
+- Session places (`-max-sessions`) and units are each handed out first come, first served.
+  With `-admit-wait`, a create waits up to that long in total for both, then gets
+  `ErrTooMany`. With the default 0 it is refused at once, as before.
+- Every full 503 (`ErrTooMany`, `vm.ErrNoSlots`) carries `Retry-After: 1`.
+
+**Several hosts (#8, step 6; the code is #42).** A separate `warmpool-scheduler` process
+places sessions on several warmpoold hosts. It serves the same session API, so a client
+that talks to one warmpoold can talk to the scheduler instead.
+- **Reaching warmpoold.** warmpoold's API stays local-only by default (DECISIONS.md, "API on
+  a Unix socket"). For the scheduler, warmpoold can also serve the API over TLS 1.3 on a
+  private address that must be given explicitly (`-listen-tls`; never `0.0.0.0`, `::` or
+  a default). That listener accepts only client certificates signed by the CA given with
+  `-tls-client-ca`.
+- **Authentication.** Mutual TLS, a standard mechanism rather than one of our own: a client
+  without a certificate from that CA never reaches the HTTP handler. The scheduler's
+  certificate is root-equivalent on every host, as the Unix socket is on one, so the CA
+  signs nothing else.
+- **Placement.** For a create of template T, among the hosts that have T and answer:
+  first a host whose pool for T has a ready VM, so it is a warm hit; else the host with the
+  most free VM units of the step 4 budget; ties go to the host chosen least recently. The
+  scheduler polls each host's `/v1/stats` every second. A host that fails 3 polls in a row
+  is down until it answers again. Session ids carry their host, so later calls route
+  without a table.
+- **Not in this design.** A snapshot stays on its host, and templates are not copied
+  between hosts. The scheduler is one process; running it highly available is later work.

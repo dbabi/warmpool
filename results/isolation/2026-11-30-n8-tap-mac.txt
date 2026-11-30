@@ -1,0 +1,16 @@
+PASS concurrent-create 8 sessions created concurrently, sources map[restore:4 warm:4]
+PASS files            each session reads its own token and finds no other session's token (grep of /root /tmp /dev/shm /etc /var /home; exactly 1 marker binary): [own=true foreign_hits="1" own=true foreign_hits="1" own=true foreign_hits="1" own=true foreign_hits="1" own=true foreign_hits="1" own=true foreign_hits="1" own=true foreign_hits="1" own=true foreign_hits="1"]
+PASS processes        ps in each session lists only its own marker process: [marker-1b9d0bc54d93ba40 marker-a48c04fa9d5d0843 marker-34ff1a2ddcd396c5 marker-cc69e1d197c048f3 marker-186aedcbbd76f3d5 marker-7de02956c37e9993 marker-9220281e9a76cc5e marker-3558b95521e7efb8]
+PASS network          connect to 172.16.0.2:8080 returns the session's own token; gateway up; outside address blocked; only neighbor is the host tap: [self=1b9d0bc54d93ba40 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=a48c04fa9d5d0843 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=34ff1a2ddcd396c5 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=cc69e1d197c048f3 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=186aedcbbd76f3d5 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=7de02956c37e9993 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=9220281e9a76cc5e gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=3558b95521e7efb8 gw=up escape=blocked,ping-blocked neigh=172.16.0.1]
+PASS rng-divergence   16 bytes of /dev/urandom and a kernel uuid per session, all distinct (16 unique of 16): [9a582bc44d1086fc6b13112c967a5508
+abb7bdf9-92dd-42f4-9a22-7411a16b3308 c5ae1110756d49b16a7277cf3507cb30
+93d5a4a5-0aea-4331-ba91-bb5d76894e31 8357b9caeeb1ee5c7e1ba3a60a9f418e
+4e93f4d2-afa8-4b61-bb40-6c19c4111c42 ff11bb7fe8c6c833fe596e5d9444e0a8
+cb303643-6e97-4c5f-9471-f71efcd06857 9b7dce54b1bc0f59124428439086eb9b
+b34628c1-0ded-406a-8bc8-728823120b29 be736f73ca620749568f15afb9143d81
+4ff70c07-1b11-4c51-bc29-4a03ff3746f3 32c984b8b4982ac1946f8d1433c5cae4
+febcf7a2-4c7d-4cce-8af8-b12606cf647f 7643437e15bad8c5650809019516a6d7
+3b03d921-9331-4c22-b721-1509e2636d96]
+PASS host-separation  distinct pids=8 uids=8 (uid and gid checked in /proc) netns=8 cgroups=8 rootfs inodes=8 of 8; host netns net:[4026531840] not used; 08379c51e5b1 pid=2402 uid=30002 net:[4026532489] cgroup=0::/warmpool/08379c51e5b1 rootfs_ino=16908503; 2f72e44baf97 pid=2448 uid=30008 net:[4026532609] cgroup=0::/warmpool/2f72e44baf97 rootfs_ino=187; 8965a9d63544 pid=2386 uid=30001 net:[4026532368] cgroup=0::/warmpool/8965a9d63544 rootfs_ino=16908483; 9e9fa89bc396 pid=2387 uid=30000 net:[4026532356] cgroup=0::/warmpool/9e9fa89bc396 rootfs_ino=138; af91b4a1901f pid=2449 uid=30009 net:[4026532667] cgroup=0::/warmpool/af91b4a1901f rootfs_ino=16908530; bf686d0a615b pid=2454 uid=30005 net:[4026532783] cgroup=0::/warmpool/bf686d0a615b rootfs_ino=16908528; e6270df4c40b pid=2403 uid=30003 net:[4026532548] cgroup=0::/warmpool/e6270df4c40b rootfs_ino=161; fdf87d2e0368 pid=2455 uid=30006 net:[4026532905] cgroup=0::/warmpool/fdf87d2e0368 rootfs_ino=188
+PASS teardown         destroyed sessions leave 0 jails/cgroups/netns/processes; daemon reports 0 sessions; remaining jails=4 cgroups=4 netns=4, pool holds 4
+overall: pass=true

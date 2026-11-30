@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dbabi/warmpool/internal/pool"
 	"math"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 type fakeMachine struct {
 	id        string
+	template  string // what Restore loaded; "" for a cold boot
 	paused    bool
 	inited    bool
 	warmed    bool
@@ -154,6 +156,9 @@ type fakeLauncher struct {
 	// destroyGate, if set, holds every Destroy until it is closed: a slow
 	// teardown.
 	destroyGate chan struct{}
+	// onRestore, if set, runs as a Restore starts; what it returns runs as
+	// it ends.
+	onRestore func() func()
 }
 
 func newLauncher() *fakeLauncher {
@@ -182,6 +187,9 @@ func (l *fakeLauncher) mk() *fakeMachine {
 
 func (l *fakeLauncher) Restore(ctx context.Context, t string, paused bool) (Machine, error) {
 	l.restores.Add(1)
+	if l.onRestore != nil {
+		defer l.onRestore()()
+	}
 	select {
 	case <-time.After(l.delay):
 	case <-ctx.Done():
@@ -189,6 +197,7 @@ func (l *fakeLauncher) Restore(ctx context.Context, t string, paused bool) (Mach
 	}
 	m := l.mk()
 	m.paused = paused
+	m.template = t
 	return m, nil
 }
 func (l *fakeLauncher) Boot(context.Context) (Machine, error) {
@@ -232,6 +241,70 @@ func TestCreateSources(t *testing.T) {
 	}
 }
 
+func TestEachTemplateClaimsFromItsOwnPool(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Pools: map[string]int{"alt": 2}})
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.WaitPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.PoolsStats(); len(st) != 2 || st["base"].Ready != 1 || st["alt"].Ready != 2 {
+		t.Fatalf("pools %+v", st)
+	}
+	for _, tmpl := range []string{"alt", "alt", "base"} {
+		sess, err := s.Create(ctx, tmpl, ModeAuto)
+		if err != nil || sess.Source != SourceWarm || sess.m.(*fakeMachine).template != tmpl {
+			t.Fatalf("%s: %+v %v, want a hit from its own pool", tmpl, sess, err)
+		}
+	}
+	st := s.PoolsStats()
+	if st["alt"].Hits != 2 || st["base"].Hits != 1 || s.PoolStats().Hits != 1 {
+		t.Fatalf("hits: pools %+v, default %+v", st, s.PoolStats())
+	}
+	// A template without a pool restores on demand, as before.
+	l.templates["other"] = true
+	if sess, err := s.Create(ctx, "other", ModeAuto); err != nil || sess.Source != SourceRestore {
+		t.Fatalf("other: %+v %v", sess, err)
+	}
+}
+
+func TestPoolsShareOneRefillCap(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	l.delay = 20 * time.Millisecond
+	var cur, peak atomic.Int32
+	l.onRestore = func() func() {
+		n := cur.Add(1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		return func() { cur.Add(-1) }
+	}
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 3, Pools: map[string]int{"alt": 3}, PoolConcurrency: 2})
+	defer s.Close()
+	if err := s.WaitPool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p := peak.Load(); p != 2 {
+		t.Fatalf("restores in flight across two pools peaked at %d, want -pool-concurrency 2", p)
+	}
+}
+
+func TestNoExtraPoolsKeepsOneDefaultPool(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 2})
+	defer s.Close()
+	if st := s.PoolsStats(); len(st) != 1 || st["base"].Target != 2 {
+		t.Fatalf("pools %+v", st)
+	}
+	s2 := New(l, Config{DefaultTemplate: "base"})
+	defer s2.Close()
+	if st := s2.PoolsStats(); len(st) != 0 || s2.PoolStats() != (pool.Stats{}) {
+		t.Fatalf("-pool 0: pools %+v", st)
+	}
+}
+
 func TestPoolMissFallsBackToRestore(t *testing.T) {
 	l := newLauncher()
 	l.delay = 50 * time.Millisecond
@@ -262,7 +335,8 @@ func TestOps(t *testing.T) {
 	if _, err := s.Exec(ctx, sess.ID, ExecRequest{}); !errors.Is(err, ErrBadRequest) {
 		t.Fatal(err)
 	}
-	if err := s.PutFile(ctx, sess.ID, "/a", []byte("hi"), 0o600); err != nil {
+	mode := uint32(0o600)
+	if err := s.PutFile(ctx, sess.ID, "/a", []byte("hi"), &mode); err != nil {
 		t.Fatal(err)
 	}
 	if g, err := s.Get(sess.ID); err != nil || g.Machine.Uffd != 1 || g.ID != sess.ID {
@@ -721,5 +795,307 @@ func TestWarmFailureDestroysPoolItem(t *testing.T) {
 	s.Close()
 	if n := l.live.Load(); n != 0 {
 		t.Fatalf("%d leaked", n)
+	}
+}
+
+func TestSnapshotRefusesTheDefaultTemplateName(t *testing.T) {
+	l := newLauncher()
+	delete(l.templates, "base") // free, as when warmpoold runs another -template
+	l.templates["other"] = true
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	sess, err := s.Create(context.Background(), "other", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Snapshot(context.Background(), sess.ID, "base"); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("snapshot named like the default template: %v", err)
+	}
+	if l.HasTemplate("base") {
+		t.Fatal("a template named base was written")
+	}
+	if err := s.Snapshot(context.Background(), sess.ID, "mine"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAutoRaisesOnMissesUpToTheCeiling(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	l.delay = 30 * time.Millisecond
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 3, Idle: time.Hour, Forget: time.Hour}})
+	defer s.Close()
+	ctx := context.Background()
+	// The first create of a template makes its pool and misses.
+	sess, err := s.Create(ctx, "alt", ModeAuto)
+	if err != nil || sess.Source != SourceRestore {
+		t.Fatalf("%+v %v", sess, err)
+	}
+	if st := s.PoolsStats()["alt"]; st.Target != 1 || st.Misses != 1 {
+		t.Fatalf("after one miss: %+v", st)
+	}
+	waitFor(t, "alt's pool filled", func() bool { return s.PoolsStats()["alt"].Ready == 1 })
+	// A burst of 5 at once: one hit, then misses, each raising the target,
+	// up to the ceiling of 3.
+	burst(t, s, "alt", 5)
+	st := s.PoolsStats()["alt"]
+	if st.Hits != 1 || st.Misses != 5 || st.Target != 3 {
+		t.Fatalf("after a burst of 5: %+v, want 1 hit, 4 more misses and the ceiling 3", st)
+	}
+	waitFor(t, "alt's pool refilled to 3", func() bool { return s.PoolsStats()["alt"].Ready == 3 })
+}
+
+func TestAutoLowersIdlePoolsToTheirFloor(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	l.delay = 30 * time.Millisecond // so a burst's refills cannot land between its creates
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Auto: &Auto{Max: 3, Idle: 150 * time.Millisecond, Forget: time.Hour, Total: 6}})
+	defer s.Close()
+	for _, tmpl := range []string{"base", "alt"} { // misses raise both to 3
+		burst(t, s, tmpl, 5)
+	}
+	// Right after the bursts no pool VM is old enough to lower a target.
+	if st := s.PoolsStats(); st["base"].Target != 3 || st["alt"].Target != 3 {
+		t.Fatalf("after the bursts: %+v, want both targets at 3", st)
+	}
+	waitFor(t, "base and alt filled", func() bool {
+		st := s.PoolsStats()
+		return st["base"].Created >= 3 && st["alt"].Created >= 3
+	})
+	// No claims: each unclaimed VM lowers its pool by one, down to the floor:
+	// -pool 1 for base, 0 for alt.
+	waitFor(t, "idle decay to the floors", func() bool {
+		st := s.PoolsStats()
+		return st["base"].Target == 1 && st["alt"].Target == 0 && st["base"].Ready == 1 && st["alt"].Ready == 0
+	})
+	time.Sleep(400 * time.Millisecond)
+	if st := s.PoolsStats(); st["base"].Target != 1 {
+		t.Fatalf("base fell below its floor: %+v", st["base"])
+	}
+	if n := l.live.Load(); n != 1 {
+		t.Fatalf("%d machines live, want base's 1", n)
+	}
+}
+
+func TestAutoForgetsUnusedTemplates(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 2, Idle: time.Hour, Forget: 200 * time.Millisecond}})
+	defer s.Close()
+	sess, err := s.Create(context.Background(), "alt", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Destroy(sess.ID)
+	waitFor(t, "alt's pool filled", func() bool { return s.PoolsStats()["alt"].Ready == 1 })
+	waitFor(t, "alt forgotten", func() bool { st := s.PoolsStats()["alt"]; return st.Target == 0 && st.Ready == 0 })
+}
+
+// preparingLauncher records working sets on demand, as warmpoold does
+// with -prefetch; Prepare waits for gate.
+type preparingLauncher struct {
+	*fakeLauncher
+	gate     chan struct{}
+	prepared atomic.Int32
+}
+
+func (l *preparingLauncher) Prepare(ctx context.Context, template string) error {
+	select {
+	case <-l.gate:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	l.prepared.Add(1)
+	return nil
+}
+
+func TestAutoPreparesATemplateBeforeItsPoolFills(t *testing.T) {
+	l := &preparingLauncher{fakeLauncher: newLauncher(), gate: make(chan struct{})}
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 2, Idle: time.Hour, Forget: time.Hour}})
+	defer s.Close()
+	ctx := context.Background()
+	for range 2 {
+		if _, err := s.Create(ctx, "alt", ModeAuto); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if st := s.PoolsStats()["alt"]; st.Target != 0 || st.Ready+st.Inflight != 0 {
+		t.Fatalf("the pool filled before its template was prepared: %+v", st)
+	}
+	close(l.gate)
+	waitFor(t, "the pool filled after Prepare", func() bool { return s.PoolsStats()["alt"].Ready == 2 })
+	if n := l.prepared.Load(); n != 1 {
+		t.Fatalf("Prepare ran %d times, want once", n)
+	}
+}
+
+// burst makes n auto-mode creates of template at once, then destroys them.
+func burst(t *testing.T, s *Service, template string, n int) {
+	t.Helper()
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sess, err := s.Create(context.Background(), template, ModeAuto)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = s.Destroy(sess.ID)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func TestAutoTotalCapsAllPools(t *testing.T) {
+	l := newLauncher()
+	l.templates["a"], l.templates["b"] = true, true
+	l.delay = 30 * time.Millisecond // so a burst's refills cannot land between its creates
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 3, Idle: time.Hour, Forget: time.Hour, Total: 4}})
+	defer s.Close()
+	burst(t, s, "a", 5)
+	burst(t, s, "b", 5)
+	st := s.PoolsStats()
+	if st["a"].Target != 3 || st["b"].Target != 1 {
+		t.Fatalf("targets a %d, b %d; want 3 and 1 (Total 4)", st["a"].Target, st["b"].Target)
+	}
+}
+
+func TestAdmissionIsFIFO(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: 5 * time.Second})
+	defer s.Close()
+	ctx := context.Background()
+	a, err := s.Create(ctx, "", ModeCold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 2)
+	start := func(name string) {
+		go func() {
+			sess, err := s.Create(ctx, "", ModeCold)
+			if err != nil {
+				got <- name + ": " + err.Error()
+				return
+			}
+			got <- name
+			<-time.After(100 * time.Millisecond)
+			_ = s.Destroy(sess.ID)
+		}()
+	}
+	start("b")
+	waitFor(t, "b queued", s.places.waiting)
+	start("c")
+	time.Sleep(20 * time.Millisecond) // c queues behind b
+	if err := s.Destroy(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if first, second := <-got, <-got; first != "b" || second != "c" {
+		t.Fatalf("admitted %q then %q, want b then c", first, second)
+	}
+}
+
+func TestAdmissionWaitIsBounded(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: 100 * time.Millisecond})
+	defer s.Close()
+	ctx := context.Background()
+	if _, err := s.Create(ctx, "", ModeCold); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := s.Create(ctx, "", ModeCold)
+	if d := time.Since(start); !errors.Is(err, ErrTooMany) || d < 100*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("got %v after %v, want ErrTooMany after the 100 ms bound", err, d)
+	}
+	if s.places.waiting() {
+		t.Fatal("a timed-out create is still queued")
+	}
+}
+
+func TestBudgetEvictsAnotherTemplatesIdleVM(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"], l.templates["other"] = true, true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Pools: map[string]int{"alt": 2}, MaxVMs: 3, AdmitWait: 2 * time.Second})
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.WaitPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Create(ctx, "other", ModeAuto)
+	if err != nil || sess.Source != SourceRestore {
+		t.Fatalf("%+v %v", sess, err)
+	}
+	st := s.PoolsStats()
+	if ev := st["base"].Evicted + st["alt"].Evicted; ev != 1 {
+		t.Fatalf("evicted %d pool VMs, want 1: %+v", ev, st)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := l.live.Load(); n != 3 {
+		t.Fatalf("%d VMs live, want MaxVMs 3", n)
+	}
+}
+
+func TestPoolsYieldToWaitingCreates(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, MaxVMs: 2, AdmitWait: 2 * time.Second})
+	defer s.Close()
+	ctx := context.Background()
+	_ = s.WaitPool(ctx)
+	s1, err := s.Create(ctx, "", ModeAuto) // a hit; the refill takes the second VM
+	if err != nil || s1.Source != SourceWarm {
+		t.Fatalf("%+v %v", s1, err)
+	}
+	waitFor(t, "the refill", func() bool { return s.PoolStats().Ready == 1 })
+	s2, err := s.Create(ctx, "", ModeAuto) // a hit; no VM is left for a refill
+	if err != nil || s2.Source != SourceWarm {
+		t.Fatalf("%+v %v", s2, err)
+	}
+	done := make(chan *Session, 1)
+	go func() {
+		sess, err := s.Create(ctx, "", ModeAuto) // a miss: waits for a VM
+		if err != nil {
+			t.Error(err)
+		}
+		done <- sess
+	}()
+	waitFor(t, "a create waiting for a VM", s.units.waiting)
+	if err := s.Destroy(s1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s3 := <-done; s3 == nil || s3.Source != SourceRestore {
+		t.Fatalf("%+v: want the freed VM to go to the waiting create", s3)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if st := s.PoolStats(); st.Ready != 0 {
+		t.Fatalf("the pool refilled with the VM a create was waiting for: %+v", st)
+	}
+}
+
+func TestCloseEndsAWaitForAPlace(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: time.Hour})
+	if _, err := s.Create(context.Background(), "", ModeCold); err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { _, err := s.Create(context.Background(), "", ModeCold); errc <- err }()
+	waitFor(t, "a create waiting for a place", s.places.waiting)
+	go s.Close()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrShuttingDown) {
+			t.Fatalf("got %v, want ErrShuttingDown", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not end the wait")
 	}
 }

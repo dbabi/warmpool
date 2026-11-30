@@ -23,7 +23,11 @@ const (
 	GuestIP   = "172.16.0.2"
 	NetPrefix = 30
 	GuestMAC  = "06:00:ac:10:00:02"
-	GuestCID  = 3
+	// HostMAC is tap0's MAC in every netns. A guest keeps the host's MAC in
+	// its neighbor table, and a snapshot keeps that table, so a random MAC
+	// per netns would leave clones sending to a MAC that is gone (#6).
+	HostMAC  = "06:00:ac:10:00:01"
+	GuestCID = 3
 )
 
 // Paths inside each jail (the chroot root).
@@ -206,4 +210,16 @@ func dedupKeepOrder(offsets []uint64) []uint64 {
 		}
 	}
 	return out
+}
+
+// SessionSource is the meta.json source of a client's snapshot of session
+// id: "session <id> from <template>", or "session <id> from a cold boot" for
+// a cold-mode session. It never equals "boot", which only warmpoold's own
+// template build writes, and the spaces keep it apart from any template
+// name (ValidName).
+func SessionSource(id, template string) string {
+	if template == "" {
+		return "session " + id + " from a cold boot"
+	}
+	return "session " + id + " from " + template
 }

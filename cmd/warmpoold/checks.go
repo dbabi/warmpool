@@ -11,7 +11,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
+
+	"github.com/dbabi/warmpool/internal/vm"
 )
 
 // checkCounts rejects session and pool counts that the service or the pool
@@ -27,6 +31,32 @@ func checkCounts(maxSess, pool, poolPar int) error {
 		return fmt.Errorf("-pool-concurrency %d: want at least 1", poolPar)
 	}
 	return nil
+}
+
+// parsePools reads -pools: "name=n,name=n", a warm pool of n VMs for each
+// template besides def (whose pool is -pool). Names are template names; n
+// is at least 1.
+func parsePools(spec, def string) (map[string]int, error) {
+	out := map[string]int{}
+	if spec == "" {
+		return out, nil
+	}
+	for _, kv := range strings.Split(spec, ",") {
+		name, num, ok := strings.Cut(kv, "=")
+		n, err := strconv.Atoi(num)
+		switch {
+		case !ok || err != nil || n < 1:
+			return nil, fmt.Errorf("-pools %q: want name=n with n at least 1", kv)
+		case !vm.ValidName(name):
+			return nil, fmt.Errorf("-pools: bad template name %q", name)
+		case name == def:
+			return nil, fmt.Errorf("-pools: %q is -template; size its pool with -pool", name)
+		case out[name] != 0:
+			return nil, fmt.Errorf("-pools: %q twice", name)
+		}
+		out[name] = n
+	}
+	return out, nil
 }
 
 // hostLock is warmpoold's single-instance lock. It is host-wide, not per
@@ -57,4 +87,19 @@ func lockHost(path string) (*os.File, error) {
 		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
 	}
 	return f, nil
+}
+
+// templateWarning returns a warning when the pool template was not built by
+// warmpoold itself (its meta.json source is not "boot"): every pool VM then
+// starts inside one saved session's state (#25), and -prewarm runs its
+// warm-up commands there (DECISIONS.md, Prewarm). Empty when it is ours.
+func templateWarning(name, source string) string {
+	if source == "boot" {
+		return ""
+	}
+	if source == "" {
+		source = "unknown"
+	}
+	return fmt.Sprintf("warning: pool template %q was not built by warmpoold (source: %s): "+
+		"every pool VM starts inside that saved state; pool another template if that is not intended", name, source)
 }

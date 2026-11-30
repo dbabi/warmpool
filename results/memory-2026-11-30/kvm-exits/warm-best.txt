@@ -1,0 +1,8 @@
+# 2026-11-30T19:37:06Z warmpoold -backend uffd -prefetch -prewarm -pool-running
+warm claim               14.4 ms  kvm_exit=41 kvm_guest_fault=26 kvm_mmio=14 kvm_userspace_exit=8 kvm_wfx_arm64=3 TRAPDABT_LOW=20 IRQUNKNOWN=10 TRAPIABT_LOW=6 TRAPHVC64=2 
+warm exec 1              21.6 ms  kvm_exit=69 kvm_guest_fault=36 kvm_mmio=29 kvm_userspace_exit=16 kvm_wfx_arm64=2 TRAPDABT_LOW=36 IRQUNKNOWN=31 
+warm exec 2              15.4 ms  kvm_exit=57 kvm_guest_fault=29 kvm_mmio=29 kvm_userspace_exit=16 kvm_wfx_arm64=3 TRAPDABT_LOW=29 IRQUNKNOWN=26 
+warm exec 3              16.8 ms  kvm_exit=73 kvm_guest_fault=30 kvm_mmio=29 kvm_userspace_exit=16 kvm_wfx_arm64=3 IRQUNKNOWN=40 TRAPDABT_LOW=30 
+cold boot              1714.6 ms  kvm_exit=14116 kvm_guest_fault=11338 kvm_mmio=2761 kvm_userspace_exit=1394 kvm_wfx_arm64=87 TRAPDABT_LOW=9516 TRAPIABT_LOW=1824 IRQUNKNOWN=1673 TRAPSYS64=990 TRAPHVC64=29 
+cold exec 1              38.9 ms  kvm_exit=216 kvm_guest_fault=108 kvm_mmio=53 kvm_userspace_exit=28 kvm_wfx_arm64=9 TRAPDABT_LOW=101 IRQUNKNOWN=83 TRAPSYS64=16 TRAPIABT_LOW=7 
+cold exec 2              10.8 ms  kvm_exit=68 kvm_guest_fault=27 kvm_mmio=29 kvm_userspace_exit=16 kvm_wfx_arm64=4 IRQUNKNOWN=37 TRAPDABT_LOW=27 

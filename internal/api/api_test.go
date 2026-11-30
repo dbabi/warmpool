@@ -29,7 +29,7 @@ type fakeSvc struct {
 	sessions map[string]*service.Session
 	files    map[string][]byte
 	lastMode service.Mode
-	lastPut  uint32
+	lastPut  *uint32
 	lastExec service.ExecRequest
 }
 
@@ -77,7 +77,7 @@ func (f *fakeSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*se
 	f.mu.Unlock()
 	return &service.ExecResult{ExitCode: 7, Stdout: strings.Join(r.Argv, " ") + r.Stdin, Stderr: r.Stdin}, nil
 }
-func (f *fakeSvc) PutFile(_ context.Context, id, p string, d []byte, mode uint32) error {
+func (f *fakeSvc) PutFile(_ context.Context, id, p string, d []byte, mode *uint32) error {
 	if _, err := f.Get(id); err != nil {
 		return err
 	}
@@ -107,6 +107,9 @@ func (f *fakeSvc) Destroy(id string) error {
 	return nil
 }
 func (f *fakeSvc) PoolStats() pool.Stats { return pool.Stats{Target: 2, Ready: 1} }
+func (f *fakeSvc) PoolsStats() map[string]pool.Stats {
+	return map[string]pool.Stats{"base": {Target: 2, Ready: 1}, "alt": {Target: 3, Ready: 3}}
+}
 
 func do(t *testing.T, h http.Handler, method, url, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -131,8 +134,15 @@ func TestAPIFlow(t *testing.T) {
 	if rec.Code != 200 || res.ExitCode != 7 || res.Stdout != "echo hi" {
 		t.Fatalf("exec: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/x&mode=600", "data!"); rec.Code != 204 || f.lastPut != 0o600 {
-		t.Fatalf("put: %d %s mode %o", rec.Code, rec.Body, f.lastPut)
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/x&mode=600", "data!"); rec.Code != 204 || f.lastPut == nil || *f.lastPut != 0o600 {
+		t.Fatalf("put: %d %s mode %v", rec.Code, rec.Body, f.lastPut)
+	}
+	// mode=0 is a real mode; no mode reaches the service as nil.
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/z&mode=0", "z"); rec.Code != 204 || f.lastPut == nil || *f.lastPut != 0 {
+		t.Fatalf("put mode=0: %d mode %v", rec.Code, f.lastPut)
+	}
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/y", "y"); rec.Code != 204 || f.lastPut != nil {
+		t.Fatalf("put without mode: %d mode %v", rec.Code, f.lastPut)
 	}
 	if rec := do(t, h, "GET", "/v1/sessions/s1/files?path=/x", ""); rec.Code != 200 || rec.Body.String() != "data!" {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body)
@@ -140,7 +150,8 @@ func TestAPIFlow(t *testing.T) {
 	if rec := do(t, h, "POST", "/v1/sessions/s1/snapshot", `{"template":"t1"}`); rec.Code != 201 {
 		t.Fatalf("snapshot: %d", rec.Code)
 	}
-	if rec := do(t, h, "GET", "/v1/stats", ""); !strings.Contains(rec.Body.String(), `"ready":1`) {
+	if rec := do(t, h, "GET", "/v1/stats", ""); !strings.Contains(rec.Body.String(), `"pool":{"target":2,"ready":1,`) ||
+		!strings.Contains(rec.Body.String(), `"alt":{"target":3,"ready":3,`) {
 		t.Fatalf("stats: %s", rec.Body)
 	}
 	if rec := do(t, h, "GET", "/v1/templates", ""); rec.Body.String() != "[\"base\"]\n" {
@@ -292,6 +303,8 @@ func TestWriteErrCodes(t *testing.T) {
 		{errors.Join(errors.New("x"), context.DeadlineExceeded), 504},
 		{fmt.Errorf("session busy: %w", context.Canceled), 499},
 		{fmt.Errorf("restore: %w", vm.ErrNoSlots), 503},
+		{service.ErrTooMany, 503},
+		{service.ErrShuttingDown, 503},
 		{fmt.Errorf("obtain: %w", pool.ErrClosed), 503},
 		{errors.New("other"), 500},
 	} {
@@ -302,6 +315,10 @@ func TestWriteErrCodes(t *testing.T) {
 		log.SetOutput(os.Stderr)
 		if rec.Code != c.code {
 			t.Errorf("%v: got %d want %d", c.err, rec.Code, c.code)
+		}
+		full := errors.Is(c.err, service.ErrTooMany) || errors.Is(c.err, vm.ErrNoSlots)
+		if ra := rec.Header().Get("Retry-After"); (ra == "1") != full {
+			t.Errorf("%v: Retry-After %q", c.err, ra)
 		}
 		// Only internal errors are logged; a client that left is not one.
 		if (logged.Len() > 0) != (c.code == 500) {
@@ -519,5 +536,64 @@ func TestServeStopsAllListenersWhenOneFails(t *testing.T) {
 	case <-ok.closed:
 	default:
 		t.Fatal("healthy listener left open")
+	}
+}
+
+func TestLoneSurrogate(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{"a":"x"}`:                    false,
+		`{"a":"\udcff"}`:               true,  // low, alone
+		`{"a":"\ud83d"}`:               true,  // high, alone
+		`{"a":"\ud83dx"}`:              true,  // high, then text
+		`{"a":"\ud83d\u0041"}`:         true,  // high, then an escaped non-surrogate
+		`{"a":"\ud83d\ude00"}`:         false, // an escaped valid pair (U+1F600)
+		`{"a":"\ufffd"}`:               false, // an escaped U+FFFD is fine
+		"{\"a\":\"\U0001F600\ufffd\"}": false, // the same as raw UTF-8
+		`{"a":"\\udcff"}`:              false, // an escaped backslash, then text
+		`{"a":"\\\udcff"}`:             true,  // an escaped backslash, then an escape
+		`{"\udcff":1}`:                 true,  // keys are strings too
+		`{"a":"\"\udcff"}`:             true,  // after an escaped quote, still in the string
+		`{"a":"x"} \udcff`:             false, // outside any string: not ours to judge
+		`{"a":"\u12"}`:                 false, // malformed: left to the decoder
+		`{"a":["ok","\uD800\uDC00"]}`:  false, // upper-case hex, a valid pair
+	} {
+		if got := loneSurrogate([]byte(in)); got != want {
+			t.Errorf("loneSurrogate(%s) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestPathsAndArgsMustBeUTF8(t *testing.T) {
+	f := newFakeSvc()
+	f.sessions["s1"] = &service.Session{ID: "s1"}
+	f.files["/a\xff"] = []byte("other")
+	h := Handler(f, func() any { return nil })
+	if rec := do(t, h, "PUT", "/v1/sessions/s1/files?path=/a%FF", "x"); rec.Code != 400 || !strings.Contains(rec.Body.String(), "must be UTF-8") {
+		t.Fatalf("PUT non-UTF-8 path: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "GET", "/v1/sessions/s1/files?path=/a%FF", ""); rec.Code != 400 {
+		t.Fatalf("GET non-UTF-8 path: %d %s", rec.Code, rec.Body)
+	}
+	for _, body := range []string{
+		`{"argv":["touch","/tmp/\udcff"]}`,
+		`{"argv":["env"],"env":["X=\udcfe"]}`,
+		`{"argv":["pwd"],"dir":"/tmp/\ud800"}`,
+		`{"argv":["cat"],"stdin":"\udcff"}`,
+	} {
+		if rec := do(t, h, "POST", "/v1/sessions/s1/exec", body); rec.Code != 400 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"argv":["echo","\ud83d\ude00"]}`: "echo \U0001F600",
+		`{"argv":["echo","\ufffd"]}`:       "echo \ufffd",
+		`{"argv":["echo","\\udcff"]}`:      `echo \udcff`,
+	} {
+		rec := do(t, h, "POST", "/v1/sessions/s1/exec", body)
+		var res service.ExecResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		if rec.Code != 200 || res.Stdout != want {
+			t.Errorf("%s: %d %q, want %q", body, rec.Code, res.Stdout, want)
+		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"github.com/dbabi/warmpool/internal/vm"
 )
 
+var _ service.Preparer = launcher{}
+
 // launcher adapts vm.Manager to service.Launcher.
 type launcher struct {
 	m        *vm.Manager
@@ -38,7 +40,7 @@ func (m machine) Warm(ctx context.Context) error {
 func (m machine) ID() string { return m.Machine.ID }
 
 func (m machine) Snapshot(ctx context.Context, name string) error {
-	_, err := m.Machine.Snapshot(ctx, name)
+	_, err := m.Machine.Snapshot(ctx, name, vm.SessionSource(m.Machine.ID, m.Template))
 	return err
 }
 
@@ -51,6 +53,26 @@ func (m machine) Info() service.MachineInfo {
 		info.Uffd = s
 	}
 	return info
+}
+
+// Prepare records a template's working set before -pool-auto fills its
+// pool, as startup does for -template: with -prefetch and no working set,
+// a pool VM would prefetch nothing.
+func (l launcher) Prepare(ctx context.Context, template string) error {
+	if !l.prefetch {
+		return nil
+	}
+	t, err := l.m.LoadTemplate(template)
+	if err != nil {
+		return err
+	}
+	if err := sameSize(t, l.m.Config()); err != nil {
+		return err
+	}
+	if t.WorkingSet > 0 {
+		return nil
+	}
+	return recordWorkingSet(ctx, l.m, template)
 }
 
 func (l launcher) Restore(ctx context.Context, template string, paused bool) (service.Machine, error) {

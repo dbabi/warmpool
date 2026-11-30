@@ -64,9 +64,9 @@ type Request struct {
 	TimeoutMS int      `json:"timeout_ms,omitempty"`
 
 	// put, get
-	Path string `json:"path,omitempty"`
-	Data []byte `json:"data,omitempty"`
-	Mode uint32 `json:"mode,omitempty"`
+	Path string  `json:"path,omitempty"`
+	Data []byte  `json:"data,omitempty"`
+	Mode *uint32 `json:"mode,omitempty"` // put: nil keeps an existing regular file's mode, else 0644
 }
 
 // Response is sent guest -> host.

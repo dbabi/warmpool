@@ -27,7 +27,7 @@ func TestDebugTimings(t *testing.T) {
 	}
 	t.Logf("boot %+v", mc.Phases)
 	t.Logf("log tail:\n%s", mc.logTail())
-	if _, err := mc.Snapshot(ctx, "dbg"); err != nil {
+	if _, err := mc.Snapshot(ctx, "dbg", "boot"); err != nil {
 		t.Fatal(err)
 	}
 	mc.Destroy()

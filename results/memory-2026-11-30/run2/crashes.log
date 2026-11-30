@@ -1,0 +1,4 @@
+2026-11-30T19:02:01Z VM died 19:00:52Z as warmpoold started for warm-best pool=4 (ha.stderr.log: VirtualMachineStateError, then no longer live); Mac load average 42/63/73
+2026-11-30T19:02:53Z VM restarted
+2026-11-30T19:04:59Z VM died (ha.stderr.log: no longer live); last probe: "label":"warm-best-ksm pool=16 before"
+2026-11-30T19:05:22Z VM restarted

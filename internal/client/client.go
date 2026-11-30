@@ -102,6 +102,15 @@ func (c *Client) Get(ctx context.Context, id string) (*service.Session, error) {
 // bytes: whatever is not UTF-8 travels base64-encoded in stdin_b64,
 // stdout_b64 and stderr_b64, since a JSON string carries only UTF-8.
 func (c *Client) Exec(ctx context.Context, id string, r service.ExecRequest) (*service.ExecResult, error) {
+	// json.Marshal would turn bytes that are not UTF-8 into U+FFFD; only stdin
+	// has an exact form (stdin_b64), so refuse the rest instead.
+	for _, f := range [][]string{r.Argv, r.Env, {r.Dir}} {
+		for _, v := range f {
+			if !utf8.ValidString(v) {
+				return nil, fmt.Errorf("exec: argv, env and dir must be UTF-8, got %q", v)
+			}
+		}
+	}
 	req := struct {
 		service.ExecRequest
 		StdinB64 []byte `json:"stdin_b64,omitempty"`
@@ -158,13 +167,18 @@ func (c *Client) Destroy(ctx context.Context, id string) error {
 	return c.do(ctx, "DELETE", "/v1/sessions/"+url.PathEscape(id), nil, nil)
 }
 
-// Stats is GET /v1/stats.
+// PoolStats is one template's warm pool in GET /v1/stats.
+type PoolStats struct {
+	Target, Ready, Inflight int
+	Hits, Misses            uint64
+}
+
+// Stats is GET /v1/stats. Pool is the default template's pool; Pools has
+// every template's (absent from a daemon older than #8).
 type Stats struct {
-	Pool struct {
-		Target, Ready, Inflight int
-		Hits, Misses            uint64
-	} `json:"pool"`
-	Sessions int `json:"sessions"`
+	Pool     PoolStats            `json:"pool"`
+	Pools    map[string]PoolStats `json:"pools"`
+	Sessions int                  `json:"sessions"`
 }
 
 // Stats returns daemon counters.

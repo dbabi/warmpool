@@ -1,0 +1,8 @@
+2026/11/30 15:11:55.882719 vm: removing stale jail 6a180df91bde
+2026/11/30 15:11:55.886962 vm: removing stale jail a15f7a0a8b8a
+2026/11/30 15:11:55.889957 vm: removing stale jail ce064460615d
+2026/11/30 15:11:55.893316 vm: removing stale jail fd16da1148d5
+2026/11/30 15:11:55.897289 warning: pool template "alt-smoke" was not built by warmpoold (source: session 781b4ae39ac6 from base): every pool VM starts inside that saved state; pool another template if that is not intended
+2026/11/30 15:11:55.898945 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/11/30 15:11:55.899332 pool 4 for template alt-smoke
+2026/11/30 15:12:13.494006 shutting down: destroying sessions and pool

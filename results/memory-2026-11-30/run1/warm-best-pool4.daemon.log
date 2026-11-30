@@ -1,0 +1,2 @@
+2026/11/30 10:31:23.114368 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/11/30 10:31:53.804842 shutting down: destroying sessions and pool

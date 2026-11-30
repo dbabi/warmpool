@@ -186,8 +186,8 @@ func (m *Manager) prepare(rootfsSrc string, extra map[string]string) (_ *Machine
 	if err := runIP(nil, "netns", "add", ns); err != nil {
 		return mc, err
 	}
-	batch := fmt.Sprintf("link set lo up\ntuntap add dev %s mode tap user %d\naddr add %s/%d dev %s\nlink set %s up\n",
-		TapName, mc.uid, HostIP, NetPrefix, TapName, TapName)
+	batch := fmt.Sprintf("link set lo up\ntuntap add dev %s mode tap user %d\nlink set %s address %s\naddr add %s/%d dev %s\nlink set %s up\n",
+		TapName, mc.uid, TapName, HostMAC, HostIP, NetPrefix, TapName, TapName)
 	if err := runIP([]byte(batch), "-n", ns, "-batch", "-"); err != nil {
 		return mc, err
 	}
@@ -518,7 +518,9 @@ func (mc *Machine) UID() int { return mc.uid }
 // Snapshot pauses the microVM, writes a full snapshot plus a reflink copy of
 // its disk as template name, and resumes it. Memory and disk are captured
 // while the vCPUs are stopped, so they agree.
-func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error) {
+// source goes into meta.json: "boot" for warmpoold's own template build,
+// SessionSource for a client's snapshot of a session.
+func (mc *Machine) Snapshot(ctx context.Context, name, source string) (*Template, error) {
 	m := mc.m
 	if !ValidName(name) {
 		return nil, fmt.Errorf("vm: bad template name %q", name)
@@ -560,11 +562,7 @@ func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error)
 		}
 		_ = os.Remove(p) // the template has its own copy
 	}
-	src := "boot"
-	if mc.Template != "" {
-		src = "session " + mc.ID + " from " + mc.Template
-	}
-	t := &Template{Name: name, VCPUs: m.cfg.VCPUs, MemMiB: m.cfg.MemMiB, Created: time.Now().UTC(), Source: src}
+	t := &Template{Name: name, VCPUs: m.cfg.VCPUs, MemMiB: m.cfg.MemMiB, Created: time.Now().UTC(), Source: source}
 	if err := writeJSON(filepath.Join(tmp, "meta.json"), t); err != nil {
 		return nil, err
 	}

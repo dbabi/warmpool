@@ -25,13 +25,14 @@ A single Go daemon (`warmpoold`) does the following:
 - tears everything down: process, uffd handler, netns, jail and cgroup, verified after
   every run
 
-API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopback only):
+API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopback only; and,
+for a scheduler across hosts, optional mutual TLS on a private address, with `-listen-tls`):
 
 | method | path | |
 |---|---|---|
 | POST | `/v1/sessions` | `{"template":"base","mode":""\|"restore"\|"cold"}` → session (source `warm`/`restore`/`cold`, timed phases) |
 | POST | `/v1/sessions/{id}/exec` | `{"argv":[...],"stdin":"","env":[],"timeout_ms":0}`, up to 16 MiB (`stdin_b64`, base64, instead of `stdin` for bytes that are not UTF-8) → exit code, stdout, stderr. A stream that is not UTF-8, or is over 64 KiB and would be over twice its base64 as JSON text (many control bytes such as NUL), comes as `stdout_b64`/`stderr_b64` (base64, exact bytes) instead, and its text is `""` |
-| PUT / GET | `/v1/sessions/{id}/files?path=/abs/path` | raw body, up to 16 MiB |
+| PUT / GET | `/v1/sessions/{id}/files?path=/abs/path[&mode=644]` | raw body, up to 16 MiB. `path` must be UTF-8 (else 400). `mode` is octal, 0 to 777; without it an existing regular file keeps its mode and anything else gets 0644 |
 | POST | `/v1/sessions/{id}/snapshot` | `{"template":"name"}`: saves the running session as a new template |
 | DELETE | `/v1/sessions/{id}` | destroy |
 | GET | `/v1/sessions`, `/v1/templates`, `/v1/stats`, `/healthz` | |
@@ -87,6 +88,26 @@ UUIDs differ across all clones. Each session has its own pid, uid and gid (read 
 /proc), netns, cgroup and rootfs inode. Teardown leaves no jail, netns, cgroup or process
 behind.
 
+### Memory per pooled VM
+
+Pools of 16 in the same Lima VM (#7, [`results/memory-2026-11-30/`](results/memory-2026-11-30/),
+two memory runs and one interleaved latency run, n = 100 per row):
+
+| pool config | anonymous per VM | PSS per VM | VMs per GiB | ready → first exec p50 / p99 |
+|---|---|---|---|---|
+| uffd + prefetch + prewarm, running pool, refill hold (the best path above) | 8.7 MiB | 11.1 MiB | 71-83 | 43 / 158 ms |
+| File backend + prewarm, running pool, refill hold | 3.1 MiB | 6.5 MiB | 118-161 | 67 / 156 ms |
+| the best path + KSM (measured, then removed) | 2.2-2.4 MiB (cgroup) | 4.5-4.7 MiB | 164-297 | 799 / 3,025 ms |
+
+uffd gives every VM its own copy of each page it touches. The File backend leaves a page in
+the template file's page cache, shared by every VM of the template, until a guest writes it.
+So it is the config for density (`warmpoold -backend file -prewarm -pool-running
+-refill-delay 500ms`): 1.7-1.9x the VMs per GiB for about 20 ms more at p50. KSM
+merged the rest, but merging dropped the stage-2 mappings that prewarm had built (439 guest
+faults at claim instead of 26), and it would merge equal pages across sessions; see
+DECISIONS.md. VMs per GiB is pooled VMs over the drop in MemAvailable, which varies between
+runs.
+
 ### What each step bought, and how it was found
 
 1. **Snapshot restore instead of booting** (2.6 s → 0.41 s). Restoring is cheap: jail
@@ -129,7 +150,8 @@ were both reverted ([`results/variance-2026-11-30/`](results/variance-2026-11-30
   6) is what removes it.
 - **macOS Hypervisor.framework aborts the Lima VM under sustained nested-KVM load**
   (`VcpuStateManager::set_pstate` assertion). It killed this VM 6 times during the first
-  matrix; it hits other nested VMs on this Mac too
+  matrix, and 6 times on 2026-11-30 at a Mac load of 40-120; it hits other nested VMs on
+  this Mac too
   ([`results/hvf-crash/`](results/hvf-crash/)). The bench harness detects it, restarts
   the VM and reruns the lost chunk.
 
@@ -161,6 +183,17 @@ POST /v1/sessions
   constant time and shares blocks until written.
 - **Snapshots**: `POST /snapshot` pauses the VM, writes vmstate + memory, reflinks the disk
   while paused (memory and disk agree), then resumes.
+- **Pools** (#8; all off by default):
+  - `-pool` sizes the default template's pool.
+  - `-pools name=n,...` gives other templates a pool each.
+  - `-pool-auto` sizes every template's pool by demand: a miss raises a pool's target, and
+    idle VMs and unused templates lower it, within `-pool-max` and `-pool-total`.
+  - All pools share one refill cap and one refill hold.
+  - `-max-vms` is one budget of microVMs for sessions and pools. A create that finds the
+    budget full first takes another template's idle pool VM.
+  - With `-admit-wait`, a create waits, first come first served, before it gets a 503
+    with `Retry-After`.
+  - `/v1/stats` reports every pool under `pools`.
 
 Design decisions and their reasons: [DECISIONS.md](DECISIONS.md). Current state:
 [STATUS.md](STATUS.md).
@@ -223,6 +256,10 @@ scripts/vm.sh go test -race ./...       # unit tests; WARMPOOL_INTEGRATION=1 (an
 scripts/bench-matrix.sh results/latency-new 100 10 cold restore-uffd-ws warm-best
 scripts/isolation-run.sh results/isolation/run 8
 ```
+
+With `-prewarm` (and working-set recording), warmpoold runs fixed warm-up commands inside
+the `-template` template. For a template saved from a session, those run in the session's
+own state, with host time bounds; see DECISIONS.md, "Prewarm".
 
 On x86_64 use the `-x86_64` release and `firecracker-ci/v1.15/x86_64/vmlinux-6.1.*`;
 `setup-host.sh` picks the build that matches `uname -m`. CI's `kvm` job does exactly this on

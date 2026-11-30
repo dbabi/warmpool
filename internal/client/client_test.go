@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dbabi/warmpool/internal/api"
@@ -25,11 +26,14 @@ func (stubSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*servi
 	}
 	return &service.ExecResult{ExitCode: 1, Stdout: r.Argv[2] + r.Stdin, Stderr: "bad\n" + r.Stdin}, nil
 }
-func (stubSvc) PutFile(context.Context, string, string, []byte, uint32) error { return nil }
-func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)       { return []byte{0, 1}, nil }
-func (stubSvc) Destroy(string) error                                          { return nil }
-func (stubSvc) List() []*service.Session                                      { return nil }
-func (stubSvc) PoolStats() pool.Stats                                         { return pool.Stats{Target: 1, Ready: 1} }
+func (stubSvc) PutFile(context.Context, string, string, []byte, *uint32) error { return nil }
+func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)        { return []byte{0, 1}, nil }
+func (stubSvc) Destroy(string) error                                           { return nil }
+func (stubSvc) List() []*service.Session                                       { return nil }
+func (stubSvc) PoolStats() pool.Stats                                          { return pool.Stats{Target: 1, Ready: 1} }
+func (stubSvc) PoolsStats() map[string]pool.Stats {
+	return map[string]pool.Stats{"base": {Target: 1, Ready: 1}, "alt": {Target: 2, Ready: 1}}
+}
 
 func TestClientOverUnixSocket(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "warmpool-cl")
@@ -44,6 +48,10 @@ func TestClientOverUnixSocket(t *testing.T) {
 	defer srv.Close()
 	c := New(sock)
 	ctx := context.Background()
+	st, err := c.Stats(ctx)
+	if err != nil || st.Pool.Target != 1 || st.Pools["alt"].Target != 2 || st.Pools["base"].Ready != 1 {
+		t.Fatalf("stats %+v %v", st, err)
+	}
 	s, err := c.Create(ctx, "base", service.ModeCold)
 	if err != nil || s.ID != "x" || s.Template != "base" || s.Source != "cold" {
 		t.Fatalf("%+v %v", s, err)
@@ -63,6 +71,12 @@ func TestClientOverUnixSocket(t *testing.T) {
 	}
 	if b, err := c.GetFile(ctx, "x", "/f"); err != nil || len(b) != 2 {
 		t.Fatalf("%v %v", b, err)
+	}
+	if _, err := c.Exec(ctx, "x", service.ExecRequest{Argv: []string{"\xff"}}); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("argv that is not UTF-8 must be refused before it is sent: %v", err)
+	}
+	if _, err := c.Exec(ctx, "x", service.ExecRequest{Argv: []string{"a", "b", "c"}, Env: []string{"X=\xfe"}}); err == nil {
+		t.Fatal("env that is not UTF-8 must be refused")
 	}
 	if err := c.PutFile(ctx, "x", "/f", []byte("a")); err != nil {
 		t.Fatal(err)
