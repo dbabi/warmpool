@@ -30,7 +30,7 @@ Findings:
    (`-refill-delay 500ms`) brings the first exec back to 46-60 ms. Without prewarm,
    refills keep their vCPUs paused, and the hold had no effect (v2).
 5. Settling the guest before the snapshot and best-of-N template selection did not remove
-   the slow mode. Both were tried and reverted (commits 5f03d3f, 58b658a).
+   the slow mode. Both were tried and reverted (commits 3e6974b, e150cdb).
 
 The cause is open. The leading suspects are L1 scheduling interactions: 4 L1 vCPUs shared
 by the claimed VM's vCPU thread, the paused pool VMs' uffd handlers and warmpoold, on a

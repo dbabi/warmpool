@@ -7,7 +7,7 @@ Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub r
   `results/latency-v0/` (shipped code, n = 100 per path, interleaved) and
   `results/latency-final2/`. Best path: 57 ms p50 vs 2,726 ms cold. README has the table and
   the caveats.
-- **N concurrent sessions isolated (files, processes, network):** yes. 8 sessions, 8 of 8
+- **N concurrent sessions isolated (files, processes, network):** yes. 8 sessions, all 7
   checks pass on the final binary (`results/isolation/2026-11-30-n8-final.txt`).
 - **Tests cover the pool logic:** yes (`internal/pool`: fill, FIFO, concurrency cap,
   backoff, refill hold, TryGet, Close, no leaks under concurrent Get).

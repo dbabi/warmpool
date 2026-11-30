@@ -43,7 +43,7 @@ client's `POST /v1/sessions` until the result of the first `exec ["true"]` comes
 through the real API. n = 100 per row and run. Rows ran as interleaved round-robin chunks of
 10, so every row saw the same host load. Neither run had a VM crash.
 
-- **v0**: the shipped code (commit d0c2a3f), [`results/latency-v0/`](results/latency-v0/).
+- **v0**: the shipped code (commit f562fae), [`results/latency-v0/`](results/latency-v0/).
   The Mac's 1-minute load was 25-91 at chunk start, median 42. It climbed to 50-90 in rounds
   4-8, which is where cold boot and restore have their tails.
 - **earlier**: the same configurations one review round earlier,
@@ -58,7 +58,7 @@ through the real API. n = 100 per row and run. Rows ran as interleaved round-rob
 | warm pool, uffd + prefetch + prewarm (paused) | 90 ms | 251 ms | 532 ms | 274 ms | 600 ms |
 | **warm pool, uffd + prefetch + prewarm, running pool, refill hold** | **57 ms** | **146 ms** | **612 ms** | **61 ms** | **119 ms** |
 
-A last check on the final code (commit a34bf75, [`results/latency-v0.1/`](results/latency-v0.1/),
+A last check on the final code (commit e9a7eb1, [`results/latency-v0.1/`](results/latency-v0.1/),
 n = 50 per row, Mac 1-minute load 20-24): cold boot 2549 / 2859 ms (p50 / p99), restore with
 uffd + prefetch 218 / 372 ms, best warm path **44 / 91 ms**.
 
@@ -70,7 +70,7 @@ p50** (57 vs 2,726 ms in v0, 61 vs 2,583 ms earlier). At p99 the factor is 10x i
 caveats). The running pool is not.
 
 **Isolation** (8 concurrent sessions, on the v0 binary,
-[`results/isolation/2026-11-30-n8-final.txt`](results/isolation/)): 8 of 8 checks pass. No
+[`results/isolation/2026-11-30-n8-final.txt`](results/isolation/)): all 7 checks pass. No
 session finds another's files or tmpfs contents, or sees another's processes. A connection
 to 172.16.0.2:8080 in each session reaches only its own listener, even though every guest has
 that same IP. Nothing outside a session's netns is reachable. /dev/urandom output and kernel

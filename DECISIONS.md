@@ -142,7 +142,7 @@ concurrency of 2, two such guests would stop all refills.
 latency is bimodal per daemon run (~75 or ~145-185 ms). Idling the guest 2 s before the
 snapshot, and building 3 candidate templates and keeping the one with the fastest trial
 claims, both left the slow mode in place. Trial claims on a single VM rated every candidate
-the same (`results/variance-2026-11-30`). They were reverted (5f03d3f, 58b658a). The running
+the same (`results/variance-2026-11-30`). They were reverted (3e6974b, e150cdb). The running
 pool does remove the slow mode.
 
 **Fresh entropy and clock on every claim.** All clones of one snapshot wake with the same

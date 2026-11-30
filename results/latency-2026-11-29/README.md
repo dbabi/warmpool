@@ -2,8 +2,7 @@
 
 Command: `scripts/bench-matrix.sh results/latency-2026-11-29 100 10` (round-robin chunks of
 10, one chunk per configuration per round, so all configurations see the same host-load mix).
-Binary: commit 5e54ac4 (tree identical to 2f3ac06, recorded in ENV.txt before the author
-rewrite).
+Binary: commit 007d26b.
 
 Each iteration measures from the client's `POST /v1/sessions` until the result of the
 first `exec ["true"]` arrives. That span is `ready_to_first_exec`: create (server-side
