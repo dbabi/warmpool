@@ -13,14 +13,38 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:?out dir}
 n=${2:-100}
-chunk=${3:-20}
+chunk=${3:-10}
 shift $(( $# < 3 ? $# : 3 ))
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 case "$out" in "$PWD"/*) ;; *) echo "out dir must be inside the repo (shared with the VM)" >&2; exit 2 ;; esac
 
-# with_timeout SECONDS CMD...: macOS has no timeout(1).
-with_timeout() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$@"; }
+# with_timeout SECONDS CMD...: macOS has no timeout(1), and limactl ignores
+# SIGALRM, so a watchdog SIGKILLs the command (an ssh into a dead VM hangs).
+with_timeout() {
+	local t=$1
+	shift
+	"$@" &
+	local pid=$!
+	(sleep "$t" && kill -9 "$pid" 2>/dev/null) &
+	local dog=$!
+	local rc=0
+	wait "$pid" || rc=$?
+	pkill -P "$dog" 2>/dev/null || true
+	kill "$dog" 2>/dev/null || true
+	wait "$dog" 2>/dev/null || true
+	return "$rc"
+}
+
+# wait_quiet: the Mac is shared; wait (up to 15 min) for the 1-minute load
+# average to drop under LOAD_MAX before a chunk, and record what we got.
+wait_quiet() {
+	for _ in $(seq 30); do
+		[ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt "${LOAD_MAX:-60}" ] && return 0
+		sleep 30
+	done
+	echo "$(date -u +%FT%TZ) load still $(sysctl -n vm.loadavg) after 15 min; running anyway" >> "$out/crashes.log"
+}
 vm() { with_timeout "${VM_TIMEOUT:-600}" scripts/vm.sh "$@"; }
 
 ensure_vm() {
@@ -73,12 +97,15 @@ run() { # name mode iterations flags...
 	local dir="$out/$name" k=0 done_n=0
 	mkdir -p "$dir"
 	echo "== $name ($mode, n=$iters in chunks of $chunk, warmpoold $*)"
+	# Resume: count rows already collected in finished chunks.
+	while [ -f "$dir/chunk-$k.csv" ]; do
+		done_n=$(( done_n + $(tail -n +2 "$dir/chunk-$k.csv" | wc -l) ))
+		k=$((k + 1))
+	done
 	while [ "$done_n" -lt "$iters" ]; do
 		local c=$(( iters - done_n < chunk ? iters - done_n : chunk ))
-		if [ -f "$dir/chunk-$k.csv" ]; then # resumed run
-			done_n=$(( done_n + c )); k=$((k + 1)); continue
-		fi
 		local tries=0
+		wait_quiet
 		until ensure_vm && run_chunk "$dir" "$k" "$mode" "$c" "$@"; do
 			rm -f "$dir/chunk-$k.csv" "$dir/chunk-$k.json"
 			tries=$((tries + 1))
