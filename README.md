@@ -100,7 +100,8 @@ two memory runs and one interleaved latency run, n = 100 per row):
 
 uffd gives every VM its own copy of each page it touches. The File backend leaves a page in
 the template file's page cache, shared by every VM of the template, until a guest writes it.
-So it is the config for density: 1.7-1.9x the VMs per GiB for about 20 ms more at p50. KSM
+So it is the config for density (`warmpoold -backend file -prewarm -pool-running
+-refill-delay 500ms`): 1.7-1.9x the VMs per GiB for about 20 ms more at p50. KSM
 merged the rest, but merging dropped the stage-2 mappings that prewarm had built (439 guest
 faults at claim instead of 26), and it would merge equal pages across sessions; see
 DECISIONS.md. VMs per GiB is pooled VMs over the drop in MemAvailable, which varies between
@@ -243,9 +244,6 @@ scripts/vm.sh go test -race ./...       # unit tests; WARMPOOL_INTEGRATION=1 (an
 scripts/bench-matrix.sh results/latency-new 100 10 cold restore-uffd-ws warm-best
 scripts/isolation-run.sh results/isolation/run 8
 ```
-
-For density rather than latency, run warmpoold with `-backend file -prewarm -pool-running
--refill-delay 500ms` ("Memory per pooled VM" above).
 
 With `-prewarm` (and working-set recording), warmpoold runs fixed warm-up commands inside
 the `-template` template. For a template saved from a session, those run in the session's
