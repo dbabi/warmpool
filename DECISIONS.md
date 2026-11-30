@@ -351,3 +351,37 @@ every error response would copy. The error is cut, not refused, because a real o
 "not found in PATH" quotes argv[0], which may be 2 MiB, and stays a 400. So what the host keeps
 of a reply, and copies and re-encodes for the API, is bounded by those caps, not by what the
 guest sends; only decoding one reply is bounded by `MaxMessage` alone.
+
+**Pooled VMs share template pages through the File backend; KSM is dropped (#7).** uffd
+copies every page a guest touches into the Firecracker process, so a warm-best VM
+(`-backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms`) holds 8.7 MiB of
+anonymous memory that nothing shares: PSS 11.1 MiB, 71-83 VMs per GiB of MemAvailable at
+`-pool 16` (`results/memory-2026-11-30/`, two runs, `-mem 256`). Two ways to share were
+measured against it:
+- **The File backend with a running pool** (`-backend file -prewarm -pool-running
+  -refill-delay 500ms`). Firecracker maps the template file `MAP_PRIVATE`, so a page the
+  guest only reads stays in the file's page cache, mapped by every VM of the template: 3.1
+  MiB anonymous and PSS 6.5 MiB per VM at pool 16, 118-161 VMs per GiB. Ready to first exec
+  in one interleaved run (n = 100 each): p50 62.3 ms against warm-best's 43.8 at pool 4,
+  67.2 against 43.3 at pool 16; p99 124.0 against 133.1, and 156.2 against 158.2.
+- **KSM** (`prctl(PR_SET_MEMORY_MERGE)` in warmpoold, which the jailer and Firecracker keep
+  across exec and the jailer's setuid on kernel 6.8, plus ksmd on). It cut the anonymous memory
+  charged per VM to 2.2-2.4 MiB at pool 16, for 3.3-4.8 s of ksmd CPU per pool fill. But claims got 13x
+  slower: p50 567.6 and 798.6 ms, p99 about 3 s. Merging a page remaps it, and KVM drops its
+  stage-2 mapping, which undoes prewarm: a claim after 20 s took 439 guest faults instead of
+  26. Nor can warmpool keep a session's pages out of it. The prctl marks the whole process;
+  `MADV_UNMERGEABLE` acts only on the caller's own memory, and `process_madvise` does not
+  take it. So any session's page can merge with another session's equal page, and a guest
+  that times its writes can learn that another session holds that content. The `-ksm` flag
+  used for the measurement (6624687) is removed.
+
+The pool flags stay off by default. warm-best stays the config for latency. The File
+backend with a running pool is the config for density: 1.7-1.9x the VMs per GiB for 18-24
+ms more at p50 and the same p99. VMs of one template then share only pages that none of
+them has written: a write gives the writer a private copy, which is never shared again. A
+guest can still time cache hits on the shared template pages (Flush+Reload) to learn which
+of them other VMs touch, but no session's own data is ever on a shared page. uffd shares
+nothing but the kernel's zero page. With these flags the isolation check passes all 7
+checks with 8 sessions (`results/isolation/2026-11-30-n8-file-running.txt`). MemAvailable
+is a noisy measure for small pools (warm-best at pool 4 dropped it by 85 and by 17 MiB in
+two runs), while PSS and anonymous memory agree across runs to 0.2 MiB.

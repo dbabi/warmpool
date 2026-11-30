@@ -87,6 +87,25 @@ UUIDs differ across all clones. Each session has its own pid, uid and gid (read 
 /proc), netns, cgroup and rootfs inode. Teardown leaves no jail, netns, cgroup or process
 behind.
 
+### Memory per pooled VM
+
+Pools of 16 in the same Lima VM (#7, [`results/memory-2026-11-30/`](results/memory-2026-11-30/),
+two memory runs and one interleaved latency run, n = 100 per row):
+
+| pool config | anonymous per VM | PSS per VM | VMs per GiB | ready → first exec p50 / p99 |
+|---|---|---|---|---|
+| uffd + prefetch + prewarm, running pool, refill hold (the best path above) | 8.7 MiB | 11.1 MiB | 71-83 | 43 / 158 ms |
+| File backend + prewarm, running pool, refill hold | 3.1 MiB | 6.5 MiB | 118-161 | 67 / 156 ms |
+| the best path + KSM (measured, then removed) | 2.2-2.4 MiB (cgroup) | 4.5-4.7 MiB | 164-297 | 799 / 3,025 ms |
+
+uffd gives every VM its own copy of each page it touches. The File backend leaves a page in
+the template file's page cache, shared by every VM of the template, until a guest writes it.
+So it is the config for density: 1.7-1.9x the VMs per GiB for about 20 ms more at p50. KSM
+merged the rest, but merging dropped the stage-2 mappings that prewarm had built (439 guest
+faults at claim instead of 26), and it would merge equal pages across sessions; see
+DECISIONS.md. VMs per GiB is pooled VMs over the drop in MemAvailable, which varies between
+runs.
+
 ### What each step bought, and how it was found
 
 1. **Snapshot restore instead of booting** (2.6 s → 0.41 s). Restoring is cheap: jail
@@ -129,7 +148,8 @@ were both reverted ([`results/variance-2026-11-30/`](results/variance-2026-11-30
   6) is what removes it.
 - **macOS Hypervisor.framework aborts the Lima VM under sustained nested-KVM load**
   (`VcpuStateManager::set_pstate` assertion). It killed this VM 6 times during the first
-  matrix; it hits other nested VMs on this Mac too
+  matrix, and 6 times on 2026-11-30 at a Mac load of 40-120; it hits other nested VMs on
+  this Mac too
   ([`results/hvf-crash/`](results/hvf-crash/)). The bench harness detects it, restarts
   the VM and reruns the lost chunk.
 
@@ -223,6 +243,9 @@ scripts/vm.sh go test -race ./...       # unit tests; WARMPOOL_INTEGRATION=1 (an
 scripts/bench-matrix.sh results/latency-new 100 10 cold restore-uffd-ws warm-best
 scripts/isolation-run.sh results/isolation/run 8
 ```
+
+For density rather than latency, run warmpoold with `-backend file -prewarm -pool-running
+-refill-delay 500ms` ("Memory per pooled VM" above).
 
 With `-prewarm` (and working-set recording), warmpoold runs fixed warm-up commands inside
 the `-template` template. For a template saved from a session, those run in the session's
