@@ -9,7 +9,8 @@ set -euo pipefail
 STATE=/srv/warmpool
 IMG=/var/lib/warmpool-xfs.img
 SIZE=${WARMPOOL_XFS_SIZE:-16G}
-FC_DIR=${FC_DIR:-/opt/warmpool/release-v1.18.0-aarch64}
+ARCH=$(uname -m) # aarch64 or x86_64, as in Firecracker's release file names
+FC_DIR=${FC_DIR:-/opt/warmpool/release-v1.18.0-$ARCH}
 KERNEL=${KERNEL:-/opt/warmpool/vmlinux}
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
@@ -24,7 +25,7 @@ if ! mountpoint -q "$STATE"; then
 	mount -o loop "$IMG" "$STATE"
 fi
 mkdir -p "$STATE/bin" "$STATE/images"
-install -m 0755 "$FC_DIR"/firecracker-v*-aarch64 "$STATE/bin/firecracker"
-install -m 0755 "$FC_DIR"/jailer-v*-aarch64 "$STATE/bin/jailer"
+install -m 0755 "$FC_DIR"/firecracker-v*-"$ARCH" "$STATE/bin/firecracker"
+install -m 0755 "$FC_DIR"/jailer-v*-"$ARCH" "$STATE/bin/jailer"
 install -m 0644 "$KERNEL" "$STATE/images/vmlinux"
 echo "ok: $(xfs_info "$STATE" | grep -o 'reflink=[01]') at $STATE"

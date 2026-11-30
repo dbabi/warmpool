@@ -38,8 +38,9 @@ Updated 2026-11-29 19:45 MST.
   wait for load < 60 (up to 15 min).
 
 ## KVM runs for the owner's x86 PC (real KVM, no nesting)
-1. `scripts/setup-host.sh` with the x86_64 Firecracker release and CI kernel (the scripts
-   name aarch64 artifacts; set FC_DIR and KERNEL).
+1. `scripts/setup-host.sh` with the x86_64 Firecracker release in
+   `/opt/warmpool/release-v1.18.0-x86_64` (it picks the `uname -m` build) and the x86_64 CI
+   kernel at `/opt/warmpool/vmlinux` (or set FC_DIR and KERNEL).
 2. `scripts/bench-matrix.sh` (without the Lima parts) for clean latency numbers.
 3. A long stress run (`scripts/hvf-stress.sh` style) to confirm the crash is Mac-only.
 

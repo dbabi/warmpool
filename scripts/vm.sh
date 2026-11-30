@@ -2,7 +2,8 @@
 # Run a command inside the warmpool Lima VM, in this repo, as root, with Go
 # on PATH. Usage: scripts/vm.sh <command...>
 set -euo pipefail
-repo="$(cd "$(dirname "$0")/.." && pwd)"
+# Physical path: the VM mounts the repo by its real path, not via symlinks.
+repo="$(cd -P "$(dirname "$0")/.." && pwd -P)"
 q=""
 for a in "$@"; do q+=" $(printf '%q' "$a")"; done
 exec limactl shell --workdir "$repo" warmpool -- sudo env \

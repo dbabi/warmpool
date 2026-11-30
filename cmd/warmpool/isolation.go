@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,21 +63,9 @@ func isolation(args []string) error {
 	rep := &report{When: time.Now().UTC(), N: *n}
 
 	// 1. Start N sessions concurrently.
-	sessions := make([]*service.Session, *n)
-	errs := make([]error, *n)
-	var wg sync.WaitGroup
-	for i := range sessions {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sessions[i], errs[i] = c.Create(ctx, "", service.ModeAuto)
-		}()
-	}
-	wg.Wait()
-	for i, err := range errs {
-		if err != nil {
-			return fmt.Errorf("create session %d: %w", i, err)
-		}
+	sessions, err := createAll(ctx, c, *n)
+	if err != nil {
+		return err
 	}
 	defer func() {
 		for _, s := range sessions {
@@ -118,7 +108,7 @@ func isolation(args []string) error {
 	}
 
 	// 2. Plant a token in files, shared memory, a process and a listener.
-	_, err := each(func(i int, s *service.Session) (string, error) {
+	_, err = each(func(i int, s *service.Session) (string, error) {
 		if err := c.PutFile(ctx, s.ID, "/root/secret", []byte(tokens[i])); err != nil {
 			return "", err
 		}
@@ -262,6 +252,71 @@ func isolation(args []string) error {
 	return nil
 }
 
+// sessionAPI is the part of the client that createAll uses.
+type sessionAPI interface {
+	Create(ctx context.Context, template string, mode service.Mode) (*service.Session, error)
+	Destroy(ctx context.Context, id string) error
+}
+
+// createAll starts n sessions concurrently. If any create fails, it
+// destroys the ones that were created before returning the error:
+// sessions outlive this process (warmpoold only drops them on DELETE or
+// shutdown).
+func createAll(ctx context.Context, c sessionAPI, n int) ([]*service.Session, error) {
+	sessions := make([]*service.Session, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range sessions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sessions[i], errs[i] = c.Create(ctx, "", service.ModeAuto)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			for j, s := range sessions {
+				if errs[j] == nil {
+					_ = c.Destroy(context.Background(), s.ID)
+				}
+			}
+			return nil, fmt.Errorf("create session %d: %w", i, err)
+		}
+	}
+	return sessions, nil
+}
+
+// checkCreds checks a /proc/<pid>/status: the real, effective, saved and
+// filesystem uid and gid must all be uid (the jailer gives each microVM
+// uid == gid), and uid must not be root.
+func checkCreds(status string, uid int) error {
+	if uid == 0 {
+		return errors.New("uid 0")
+	}
+	found := 0
+	for _, line := range strings.Split(status, "\n") {
+		key, ids, ok := strings.Cut(line, ":")
+		if !ok || (key != "Uid" && key != "Gid") {
+			continue
+		}
+		f := strings.Fields(ids)
+		if len(f) != 4 {
+			return fmt.Errorf("%s: %q, want 4 ids", key, ids)
+		}
+		for _, id := range f {
+			if v, err := strconv.Atoi(id); err != nil || v != uid {
+				return fmt.Errorf("%s: %s, want %d", key, strings.Join(f, " "), uid)
+			}
+		}
+		found++
+	}
+	if found != 2 {
+		return errors.New("no Uid and Gid lines")
+	}
+	return nil
+}
+
 func hostChecks(sessions []*service.Session, stateDir string) (bool, string) {
 	pids, uids, nets, cgs, inodes := map[int]bool{}, map[int]bool{}, map[string]bool{}, map[string]bool{}, map[uint64]bool{}
 	var rows []string
@@ -270,6 +325,15 @@ func hostChecks(sessions []*service.Session, stateDir string) (bool, string) {
 		netns, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", pid))
 		if err != nil {
 			return false, fmt.Sprintf("read netns of pid %d: %v (run as root on the host)", pid, err)
+		}
+		// The uid the daemon reports is its own bookkeeping; check what the
+		// kernel says the process runs as.
+		status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if err == nil {
+			err = checkCreds(string(status), s.Machine.UID)
+		}
+		if err != nil {
+			return false, fmt.Sprintf("credentials of pid %d (session %s): %v", pid, s.ID, err)
 		}
 		cg, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
 		var ino uint64
@@ -283,7 +347,7 @@ func hostChecks(sessions []*service.Session, stateDir string) (bool, string) {
 	n := len(sessions)
 	ok := len(pids) == n && len(uids) == n && len(nets) == n && len(cgs) == n && len(inodes) == n && !nets[hostNet] && !inodes[0]
 	sort.Strings(rows)
-	return ok, fmt.Sprintf("distinct pids=%d uids=%d netns=%d cgroups=%d rootfs inodes=%d of %d; host netns %s not used; %s",
+	return ok, fmt.Sprintf("distinct pids=%d uids=%d (uid and gid checked in /proc) netns=%d cgroups=%d rootfs inodes=%d of %d; host netns %s not used; %s",
 		len(pids), len(uids), len(nets), len(cgs), len(inodes), n, hostNet, strings.Join(rows, "; "))
 }
 
