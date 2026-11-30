@@ -42,8 +42,6 @@ func main() {
 		tmpl     = flag.String("template", "base", "default template (built from a cold boot if missing)")
 		bootArgs = flag.String("boot-args", "", "extra guest kernel arguments for cold boots and new templates")
 		prewarm  = flag.Bool("prewarm", false, "pool: resume each restored VM, run the warm-up commands, pause again")
-		cands    = flag.Int("template-candidates", 1, "build this many snapshots of a missing template and keep the one with the fastest trial claims")
-		settle   = flag.Duration("settle", 0, "idle the guest this long after warm-up before snapshotting a new template")
 		record   = flag.Bool("record-ws", false, "re-record the default template's working set at startup")
 	)
 	flag.Parse()
@@ -74,7 +72,7 @@ func main() {
 	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm}
 	if t, err := m.LoadTemplate(*tmpl); err != nil {
 		log.Printf("building template %q from a cold boot", *tmpl)
-		if err := buildBestTemplate(m, l, *tmpl, *settle, *cands); err != nil {
+		if err := buildTemplate(m, *tmpl); err != nil {
 			log.Fatal(err)
 		}
 	} else {
@@ -138,7 +136,7 @@ func main() {
 
 // buildTemplate cold-boots the base image and snapshots it once the agent
 // answers, so restores start with the agent already listening.
-func buildTemplate(m *vm.Manager, name string, settle time.Duration) error {
+func buildTemplate(m *vm.Manager, name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	mc, err := m.Boot(ctx)
@@ -150,78 +148,12 @@ func buildTemplate(m *vm.Manager, name string, settle time.Duration) error {
 	if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"true"}}); err != nil {
 		return fmt.Errorf("warm-up exec: %w", err)
 	}
-	// Let deferred guest work (timers, workqueues, writeback) run before the
-	// snapshot, so it is not replayed after every restore.
-	time.Sleep(settle)
 	t, err := mc.Snapshot(ctx, name)
 	if err != nil {
 		return err
 	}
 	log.Printf("template %s ready (%d MiB, phases %+v)", t.Name, t.MemMiB, mc.Phases)
 	return recordWorkingSet(ctx, m, name)
-}
-
-// buildBestTemplate builds n candidate snapshots and keeps the one whose
-// trial claims (restore as the pool would, prewarm, resume, init, exec) are
-// fastest. n == 1 builds one template directly.
-func buildBestTemplate(m *vm.Manager, l launcher, name string, settle time.Duration, n int) error {
-	if n <= 1 {
-		return buildTemplate(m, name, settle)
-	}
-	const trials = 5
-	results := map[string][]time.Duration{}
-	for i := 1; i <= n; i++ {
-		cand := fmt.Sprintf("%s-cand%d", name, i)
-		_ = m.DeleteTemplate(cand)
-		if err := buildTemplate(m, cand, settle); err != nil {
-			log.Printf("candidate %s: %v", cand, err)
-			continue
-		}
-		for j := 0; j < trials; j++ {
-			d, err := trialClaim(l, cand)
-			if err != nil {
-				log.Printf("candidate %s trial %d: %v", cand, j, err)
-				continue
-			}
-			results[cand] = append(results[cand], d)
-		}
-	}
-	best, note := pickTemplate(results)
-	log.Printf("template %s: %s; keeping %s", name, note, best)
-	for i := 1; i <= n; i++ {
-		if c := fmt.Sprintf("%s-cand%d", name, i); c != best {
-			_ = m.DeleteTemplate(c)
-		}
-	}
-	if best == "" {
-		return fmt.Errorf("no template candidate built")
-	}
-	return m.RenameTemplate(best, name, note+"; kept "+best)
-}
-
-// trialClaim times what a pool claim plus first exec costs on template.
-func trialClaim(l launcher, template string) (time.Duration, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	sm, err := l.Restore(ctx, template, true)
-	if err != nil {
-		return 0, err
-	}
-	defer sm.Destroy()
-	if err := sm.Warm(ctx); err != nil {
-		return 0, err
-	}
-	start := time.Now()
-	if err := sm.Resume(ctx); err != nil {
-		return 0, err
-	}
-	if err := sm.Init(ctx); err != nil {
-		return 0, err
-	}
-	if _, err := sm.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"true"}}); err != nil {
-		return 0, err
-	}
-	return time.Since(start), nil
 }
 
 // recordWorkingSet restores the template once with fault recording on,
