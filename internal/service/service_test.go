@@ -22,6 +22,19 @@ type fakeMachine struct {
 	mu        sync.Mutex
 	l         *fakeLauncher
 	callDelay time.Duration
+	calls     atomic.Int32 // Calls in flight
+	snaps     atomic.Int32 // Snapshots in flight
+	overlaps  atomic.Int32 // times a Snapshot ran alongside another op
+}
+
+// wait stands in for guest work: callDelay, cut short when ctx ends.
+func (m *fakeMachine) wait(ctx context.Context) error {
+	select {
+	case <-time.After(m.callDelay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (m *fakeMachine) ID() string { return m.id }
@@ -53,7 +66,23 @@ func (m *fakeMachine) Call(ctx context.Context, r *agentproto.Request) (*agentpr
 	if m.paused || !m.inited {
 		return nil, errors.New("call before resume+init")
 	}
-	time.Sleep(m.callDelay)
+	// The host must bound every guest op, and Destroy must wait for it.
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("call without a deadline")
+	}
+	m.calls.Add(1)
+	defer m.calls.Add(-1)
+	defer func() {
+		if m.destroyed.Load() {
+			panic("machine destroyed during a call")
+		}
+	}()
+	if m.snaps.Load() != 0 {
+		m.overlaps.Add(1)
+	}
+	if err := m.wait(ctx); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch r.Op {
@@ -71,13 +100,26 @@ func (m *fakeMachine) Call(ctx context.Context, r *agentproto.Request) (*agentpr
 	}
 	return nil, fmt.Errorf("op %s", r.Op)
 }
-func (m *fakeMachine) Snapshot(_ context.Context, t string) error {
+func (m *fakeMachine) Snapshot(ctx context.Context, t string) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("snapshot without a deadline")
+	}
+	if m.snaps.Add(1) != 1 || m.calls.Load() != 0 {
+		m.overlaps.Add(1)
+	}
+	defer m.snaps.Add(-1)
+	if err := m.wait(ctx); err != nil {
+		return err
+	}
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
 	m.l.templates[t] = true
 	return nil
 }
 func (m *fakeMachine) Destroy() error {
+	if g := m.l.destroyGate; g != nil {
+		<-g
+	}
 	if m.destroyed.Swap(true) {
 		panic("double destroy")
 	}
@@ -100,10 +142,24 @@ type fakeLauncher struct {
 	failInit  bool
 	failWarm  bool
 	delay     time.Duration
+	// destroyGate, if set, holds every Destroy until it is closed: a slow
+	// teardown.
+	destroyGate chan struct{}
 }
 
 func newLauncher() *fakeLauncher {
 	return &fakeLauncher{templates: map[string]bool{"base": true}}
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (l *fakeLauncher) mk() *fakeMachine {
@@ -259,25 +315,238 @@ func TestInitFailureDestroys(t *testing.T) {
 	}
 }
 
-func TestDestroyWaitsForInflightExec(t *testing.T) {
+// A guest that never answers (a get on a FIFO, a runaway exec) must not
+// hold up teardown: Destroy and Close cancel in-flight calls, and destroy
+// the VM only after the calls return (the fake panics otherwise).
+func TestTeardownCancelsInflightCalls(t *testing.T) {
+	for _, viaClose := range []bool{false, true} {
+		l := newLauncher()
+		s := New(l, Config{DefaultTemplate: "base"})
+		ctx := context.Background()
+		sess, err := s.Create(ctx, "", ModeAuto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := sess.m.(*fakeMachine)
+		m.callDelay = time.Hour
+		errc := make(chan error, 2)
+		go func() {
+			_, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"sleep"}})
+			errc <- err
+		}()
+		go func() {
+			_, err := s.GetFile(ctx, sess.ID, "/fifo")
+			errc <- err
+		}()
+		waitFor(t, "calls in flight", func() bool { return m.calls.Load() == 2 })
+		done := make(chan struct{})
+		go func() {
+			if viaClose {
+				s.Close()
+			} else if err := s.Destroy(sess.ID); err != nil {
+				t.Error(err)
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("close=%v: teardown blocked behind in-flight calls", viaClose)
+		}
+		for i := 0; i < 2; i++ {
+			if err := <-errc; !errors.Is(err, ErrNotFound) {
+				t.Fatalf("close=%v: in-flight call: want ErrNotFound, got %v", viaClose, err)
+			}
+		}
+		if n := l.live.Load(); n != 0 {
+			t.Fatalf("close=%v: %d machines leaked", viaClose, n)
+		}
+		s.Close()
+	}
+}
+
+// Snapshot pauses the VM and resets its vsock, and every snapshot of a VM
+// writes the same jail files, so it must not overlap any other op.
+func TestSnapshotIsExclusive(t *testing.T) {
 	l := newLauncher()
 	s := New(l, Config{DefaultTemplate: "base"})
 	defer s.Close()
 	ctx := context.Background()
-	sess, _ := s.Create(ctx, "", ModeAuto)
-	sess.m.(*fakeMachine).callDelay = 50 * time.Millisecond
-	errc := make(chan error, 1)
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := sess.m.(*fakeMachine)
+	m.callDelay = 5 * time.Millisecond
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := s.Snapshot(ctx, sess.ID, fmt.Sprintf("snap%d", i)); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"true"}}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := m.overlaps.Load(); n != 0 {
+		t.Fatalf("snapshots overlapped other ops %d times", n)
+	}
+}
+
+// A Snapshot waits for the session's in-flight ops, but while it waits new
+// ops (Get, say) must still start, and it must give up when its context ends
+// or Destroy starts. A blocked RWMutex.Lock does neither.
+func TestSnapshotWaitIsBounded(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := sess.m.(*fakeMachine)
+	m.callDelay = time.Hour
+	recv := func(c chan error, what string) error {
+		t.Helper()
+		select {
+		case err := <-c:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: blocked", what)
+			return nil
+		}
+	}
+	execErr := make(chan error, 1)
 	go func() {
 		_, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"sleep"}})
-		errc <- err
+		execErr <- err
 	}()
-	time.Sleep(10 * time.Millisecond)
+	waitFor(t, "exec in flight", func() bool { return m.calls.Load() == 1 })
+
+	snapErr := make(chan error, 1)
+	sctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	go func() { snapErr <- s.Snapshot(sctx, sess.ID, "snap") }()
+	time.Sleep(20 * time.Millisecond) // the Snapshot is waiting by now
+	got := make(chan error, 1)
+	go func() {
+		_, err := s.Get(sess.ID)
+		got <- err
+	}()
+	if err := recv(got, "Get behind a waiting Snapshot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := recv(snapErr, "Snapshot past its deadline"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	if m.calls.Load() != 1 || m.overlaps.Load() != 0 || l.HasTemplate("snap") {
+		t.Fatal("the Snapshot must give up while the exec runs, not run alongside it")
+	}
+
+	go func() { snapErr <- s.Snapshot(ctx, sess.ID, "snap") }()
+	time.Sleep(20 * time.Millisecond)
 	if err := s.Destroy(sess.ID); err != nil {
 		t.Fatal(err)
 	}
-	// The fake errors if called after Destroy, so success means Destroy waited.
-	if err := <-errc; err != nil {
+	for _, c := range []chan error{snapErr, execErr} {
+		if err := recv(c, "op after Destroy"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("want ErrNotFound, got %v", err)
+		}
+	}
+}
+
+// A session being torn down still holds its VM's slot, so it counts
+// against MaxSessions until Destroy returns.
+func TestMaxSessionsCountsTeardowns(t *testing.T) {
+	l := newLauncher()
+	l.destroyGate = make(chan struct{})
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1})
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
 		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Destroy(sess.ID) }()
+	waitFor(t, "teardown", func() bool { return len(s.List()) == 0 })
+	if _, err := s.Create(ctx, "", ModeAuto); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("want ErrTooMany during a teardown, got %v", err)
+	}
+	close(l.destroyGate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, "", ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// The daemon exits right after Close, so Close must cancel pending restores
+// and must not return while a Create or Destroy still holds a VM.
+func TestCloseWaitsForPendingWork(t *testing.T) {
+	for _, pending := range []string{"create", "destroy"} {
+		l := newLauncher()
+		l.delay = time.Hour // restores run until cancelled
+		l.destroyGate = make(chan struct{})
+		s := New(l, Config{DefaultTemplate: "base"})
+		ctx := context.Background()
+		created := make(chan error, 2)
+		if pending == "destroy" {
+			sess, err := s.Create(ctx, "", ModeCold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = s.Destroy(sess.ID) }()
+		} else {
+			l.failInit = true // the cold Create destroys its VM at the gate
+			for _, mode := range []Mode{ModeCold, ModeRestore} {
+				go func() {
+					_, err := s.Create(ctx, "", mode)
+					created <- err
+				}()
+			}
+		}
+		waitFor(t, pending+" in progress", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.pending == 2 || s.destroying == 1
+		})
+		closed := make(chan struct{})
+		go func() { s.Close(); close(closed) }()
+		select {
+		case <-closed:
+			t.Fatalf("%s: Close returned while a VM was being torn down", pending)
+		case <-time.After(50 * time.Millisecond):
+		}
+		waitFor(t, "Close to cancel pending work", func() bool { return s.ctx.Err() != nil })
+		close(l.destroyGate)
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Close still blocked: pending restore not cancelled?", pending)
+		}
+		if n := l.live.Load(); n != 0 {
+			t.Fatalf("%s: %d machines leaked", pending, n)
+		}
+		if pending == "create" {
+			// Close cut one short in Restore and one in its cleanup after a
+			// failed Init. Both report the shutdown (503), not a raw
+			// cancellation (500).
+			for i := 0; i < 2; i++ {
+				if err := <-created; !errors.Is(err, ErrShuttingDown) {
+					t.Fatalf("pending Create: want ErrShuttingDown, got %v", err)
+				}
+			}
+		}
 	}
 }
 
