@@ -1,0 +1,2 @@
+warmpoold -pool 4 -max-sessions 10 -backend file -prewarm -pool-running -refill-delay 500ms
+2026/11/30 12:39:17.528461 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend file)

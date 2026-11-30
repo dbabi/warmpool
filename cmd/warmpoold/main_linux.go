@@ -80,6 +80,9 @@ func main() {
 		if err := sameSize(t, m.Config()); err != nil {
 			log.Fatalf("%v; restart with those flags or pick another -template", err)
 		}
+		if w := templateWarning(t.Name, t.Source); w != "" {
+			log.Print(w)
+		}
 		// A failed record after the template was published leaves no
 		// working set, and -prefetch would then silently prefetch nothing.
 		if *record || (*prefetch && t.WorkingSet == 0) {
@@ -171,7 +174,9 @@ func recordWorkingSet(ctx context.Context, m *vm.Manager, name string) error {
 		return err
 	}
 	for _, argv := range vm.WarmupCommands {
-		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv}); err != nil {
+		// The same agent timeout as prewarm: in a template saved from a
+		// session, these binaries are the session's (DECISIONS.md, Prewarm).
+		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv, TimeoutMS: 30000}); err != nil {
 			return fmt.Errorf("record exec: %w", err)
 		}
 	}

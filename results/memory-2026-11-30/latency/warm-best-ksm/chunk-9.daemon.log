@@ -1,0 +1,2 @@
+2026/11/30 12:33:18.796938 KSM on: ksmd runs, and warmpoold's children (jailer, Firecracker) inherit PR_SET_MEMORY_MERGE
+2026/11/30 12:33:18.799589 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)

@@ -724,3 +724,24 @@ func TestWarmFailureDestroysPoolItem(t *testing.T) {
 		t.Fatalf("%d leaked", n)
 	}
 }
+
+func TestSnapshotRefusesTheDefaultTemplateName(t *testing.T) {
+	l := newLauncher()
+	delete(l.templates, "base") // free, as when warmpoold runs another -template
+	l.templates["other"] = true
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	sess, err := s.Create(context.Background(), "other", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Snapshot(context.Background(), sess.ID, "base"); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("snapshot named like the default template: %v", err)
+	}
+	if l.HasTemplate("base") {
+		t.Fatal("a template named base was written")
+	}
+	if err := s.Snapshot(context.Background(), sess.ID, "mine"); err != nil {
+		t.Fatal(err)
+	}
+}

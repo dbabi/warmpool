@@ -1,0 +1,52 @@
+{
+  "when": "2026-11-30T19:39:19.601823988Z",
+  "sessions": 8,
+  "session_ids": [
+    "28c96b4386d6",
+    "c97079686558",
+    "fd9a25daf987",
+    "4ea4bff5fd0d",
+    "6c58107c6218",
+    "b09f54330a0b",
+    "d9e6fa7d78ea",
+    "b9e08aef9360"
+  ],
+  "checks": [
+    {
+      "name": "concurrent-create",
+      "pass": true,
+      "evidence": "8 sessions created concurrently, sources map[restore:4 warm:4]"
+    },
+    {
+      "name": "files",
+      "pass": true,
+      "evidence": "each session reads its own token and finds no other session's token (grep of /root /tmp /dev/shm /etc /var /home; exactly 1 marker binary): [own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\"]"
+    },
+    {
+      "name": "processes",
+      "pass": true,
+      "evidence": "ps in each session lists only its own marker process: [marker-b55a36feeb818086 marker-d177f5ee92245fdf marker-aef8ffc89ed63c37 marker-563514d289063d94 marker-d525011006da63e3 marker-a0f86e18e9c7ad3e marker-8a6f8ac0d350aa0d marker-dfab65a85fd1d53f]"
+    },
+    {
+      "name": "network",
+      "pass": true,
+      "evidence": "connect to 172.16.0.2:8080 returns the session's own token; gateway up; outside address blocked; only neighbor is the host tap: [self=b55a36feeb818086 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=d177f5ee92245fdf gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=aef8ffc89ed63c37 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=563514d289063d94 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=d525011006da63e3 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=a0f86e18e9c7ad3e gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=8a6f8ac0d350aa0d gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=dfab65a85fd1d53f gw=up escape=blocked,ping-blocked neigh=172.16.0.1]"
+    },
+    {
+      "name": "rng-divergence",
+      "pass": true,
+      "evidence": "16 bytes of /dev/urandom and a kernel uuid per session, all distinct (16 unique of 16): [6dbfd96abb4ae44b6d11c0382a319c8b\n55967b7f-b06b-4fcb-b8b9-da3f6d04ed5d b870f6f144b90db26fbf5d4af88cc58a\na7dcd6f6-7d02-409d-b48c-6e3166b6b102 8afb98c2fba4387ded2600c976f124b8\n5339ea6d-7444-47a8-afc3-a685b4acc8f2 f96d5c2ca998a9c1ab7c0fa14b8bdea7\n21330571-39d8-4b50-acbe-3868ac9727c9 3215279008a916b9ac4817b7791d6b7f\n6672072f-bc92-4650-bdb2-2cc2506efb65 b75e03598f7b82f7970b1e2ee1c28969\n2d331e8d-4413-4bdf-9cd9-a3d7c62bbc0b 1e2c81e5d30d3561a73c405a0c0156e9\na33afcb4-1e9e-4b5f-8ca0-d4cf3193f88a a396a9451f71cb7e82a68cb3d5d0eaec\n29ff230c-f462-4e1e-b08e-1f76041aceb6]"
+    },
+    {
+      "name": "host-separation",
+      "pass": true,
+      "evidence": "distinct pids=8 uids=8 (uid and gid checked in /proc) netns=8 cgroups=8 rootfs inodes=8 of 8; host netns net:[4026531840] not used; 28c96b4386d6 pid=15619 uid=30003 net:[4026532551] cgroup=0::/warmpool/28c96b4386d6 rootfs_ino=16908513; 4ea4bff5fd0d pid=15680 uid=30006 net:[4026532740] cgroup=0::/warmpool/4ea4bff5fd0d rootfs_ino=25166060; 6c58107c6218 pid=15676 uid=30007 net:[4026532682] cgroup=0::/warmpool/6c58107c6218 rootfs_ino=8388791; b09f54330a0b pid=15590 uid=30000 net:[4026532358] cgroup=0::/warmpool/b09f54330a0b rootfs_ino=25166021; b9e08aef9360 pid=15613 uid=30002 net:[4026532491] cgroup=0::/warmpool/b9e08aef9360 rootfs_ino=8388767; c97079686558 pid=15678 uid=30005 net:[4026532669] cgroup=0::/warmpool/c97079686558 rootfs_ino=8388789; d9e6fa7d78ea pid=15679 uid=30008 net:[4026532902] cgroup=0::/warmpool/d9e6fa7d78ea rootfs_ino=25166062; fd9a25daf987 pid=15589 uid=30001 net:[4026532357] cgroup=0::/warmpool/fd9a25daf987 rootfs_ino=8388742"
+    },
+    {
+      "name": "teardown",
+      "pass": true,
+      "evidence": "destroyed sessions leave 0 jails/cgroups/netns/processes; daemon reports 0 sessions; remaining jails=4 cgroups=4 netns=4, pool holds 4"
+    }
+  ],
+  "pass": true
+}
