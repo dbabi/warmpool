@@ -207,3 +207,15 @@ func dedupKeepOrder(offsets []uint64) []uint64 {
 	}
 	return out
 }
+
+// SessionSource is the meta.json source of a client's snapshot of session
+// id: "session <id> from <template>", or "session <id> from a cold boot" for
+// a cold-mode session. It never equals "boot", which only warmpoold's own
+// template build writes, and the spaces keep it apart from any template
+// name (ValidName).
+func SessionSource(id, template string) string {
+	if template == "" {
+		return "session " + id + " from a cold boot"
+	}
+	return "session " + id + " from " + template
+}

@@ -149,7 +149,7 @@ func buildTemplate(m *vm.Manager, name string) error {
 	if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"true"}}); err != nil {
 		return fmt.Errorf("warm-up exec: %w", err)
 	}
-	t, err := mc.Snapshot(ctx, name)
+	t, err := mc.Snapshot(ctx, name, "boot")
 	if err != nil {
 		return err
 	}

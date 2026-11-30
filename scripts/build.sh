@@ -6,10 +6,11 @@
 # any template it finds. So a rebuild deletes "base", warmpoold's default
 # -template, when it was built from a cold boot: warmpoold builds it again
 # from the new image on its next start. Every other template stays, with a
-# warning: it may be a session a client saved, which cannot be rebuilt, and
-# meta.json cannot tell (a saved cold-mode session says "source": "boot"
-# too). A running daemon would go on serving the old ones, so stop it
-# first. WARMPOOL_STATE is warmpoold's -state dir.
+# warning: it may be a session a client saved, which cannot be rebuilt (its
+# source is "session <id> from ..."). Templates saved before that source
+# existed may still say "boot" for a cold-mode session. A running daemon
+# would go on serving the old ones, so stop it first. WARMPOOL_STATE is
+# warmpoold's -state dir.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if pgrep -x warmpoold > /dev/null; then
@@ -19,9 +20,6 @@ fi
 mkdir -p bin/linux
 CGO_ENABLED=0 go build -trimpath -o bin/linux/ ./cmd/warmpoold ./cmd/warmpool ./cmd/warmpool-agent
 scripts/build-rootfs.sh /opt/warmpool/alpine.tgz bin/linux/warmpool-agent /srv/warmpool/images/rootfs.ext4
-# shortcut: a cold-mode session saved as "base" (possible only while
-# warmpoold runs another -template) is also "boot" (vm.Machine.Snapshot), so
-# it is deleted too; keep it once meta.json tells it apart from a cold boot.
 for d in "${WARMPOOL_STATE:-/srv/warmpool/state}"/templates/*; do
 	[ -f "$d/meta.json" ] || continue
 	src=$(sed -n 's/.*"source": *"\([^"]*\)".*/\1/p' "$d/meta.json")

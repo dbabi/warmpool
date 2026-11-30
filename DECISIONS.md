@@ -234,10 +234,12 @@ VM within 5 s, restarts it and reruns the lost chunk.
 rootfs they were built from, and warmpoold reuses any template it finds. So
 `scripts/build.sh` deletes `base`, warmpoold's default `-template`, when its meta.json says
 `"source": "boot"`; warmpoold builds it again from the new image on its next start. Every
-other template stays, with a warning that it holds the old agent and rootfs. The source
-field cannot tell warmpoold's own builds from a client's state: a client's snapshot of a
-cold-mode session also says `"boot"`, and that state cannot be rebuilt. A template built
-with another `-template` is deleted by hand.
+other template stays, with a warning that it holds the old agent and rootfs. Only
+warmpoold's own build writes `"boot"`. A client's snapshot of a session writes
+`session <id> from <template>`, or `session <id> from a cold boot` for a cold-mode session
+(`vm.SessionSource`), so build.sh never deletes client state it cannot rebuild. Templates
+saved before #14 may still say `"boot"` for a cold-mode session. A template built with
+another `-template` is deleted by hand.
 
 **Bench chunks record their template, and an out dir holds one template.** Rebuilding
 `base` from the same binaries gives a new snapshot, and claim latency differs between such
