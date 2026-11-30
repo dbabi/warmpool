@@ -101,7 +101,7 @@ jobs:
         run: |
           sudo install -d -o "$USER" /opt/warmpool
           cd /opt/warmpool
-          fetch() { curl -sSfL --retry 3 -o "$1" "$2" && echo "$3  $1" | sha256sum -c -; }
+          fetch() { curl -sSfL --retry 3 --retry-all-errors -o "$1" "$2" && echo "$3  $1" | sha256sum -c -; }
           fetch fc.tgz https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
           tar xzf fc.tgz
           fetch vmlinux https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/x86_64/vmlinux-6.1.155 e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2
