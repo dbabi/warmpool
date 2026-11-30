@@ -1,0 +1,133 @@
+== cold (cold, n=50 in chunks of 20, warmpoold -mem 256 -vcpus 1 -pool 0)
+2026-11-30T02:43:38Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-192312.ips
+scripts/bench-matrix.sh: line 24: 64373 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 64447 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 64672 Terminated: 15          sleep "$t"
+== cold (cold, n=50 in chunks of 10, warmpoold -mem 256 -vcpus 1 -pool 0)
+scripts/bench-matrix.sh: line 24: 71632 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 71753 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 75676 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 75765 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 75968 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 32: 76049 Killed: 9               "$@"
+2026-11-30T02:56:01Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-194542.ips
+scripts/bench-matrix.sh: line 24: 41176 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 41239 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 41308 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 41387 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 50495 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 50568 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 15792 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 15871 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 19555 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 19693 Terminated: 15          sleep "$t"
+   ready_to_first_exec p50 2355.0 ms  p99 11408.9 ms  (n=50)
+== restore-file (restore, n=100 in chunks of 10, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+scripts/bench-matrix.sh: line 24: 23202 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 24198 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 24285 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 24375 Terminated: 15          sleep "$t"
+2026-11-30T03:16:57Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-200950.ips
+scripts/bench-matrix.sh: line 24: 83575 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 83717 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 83916 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 84121 Terminated: 15          sleep "$t"
+== restore-file chunk 1 (restore, 10/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+scripts/bench-matrix.sh: line 24: 84498 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 84772 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 87503 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 87618 Terminated: 15          sleep "$t"
+== restore-uffd chunk 0 (restore, 0/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+scripts/bench-matrix.sh: line 24: 87807 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 87975 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 90922 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 90991 Terminated: 15          sleep "$t"
+== restore-uffd-ws chunk 0 (restore, 0/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+scripts/bench-matrix.sh: line 24: 91160 Terminated: 15          sleep "$t"
+warmpool: iteration 4 create: warmpoold: 500: firecracker PUT /snapshot/load: Put "http://firecracker/snapshot/load": dial unix /srv/warmpool/state/jail/firecracker/77f320027d8e/root/api.sock: connect: connection refused; firecracker log: 
+scripts/bench-matrix.sh: line 24: 91725 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 91901 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 92677 Terminated: 15          sleep "$t"
+== warm-file chunk 0 (warm, 0/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+scripts/bench-matrix.sh: line 24: 93068 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 32: 93317 Killed: 9               "$@"
+2026-11-30T03:29:17Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-201914.ips
+scripts/bench-matrix.sh: line 24:  1658 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24:  1825 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24:  2083 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24:  2399 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24:  7809 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24:  8161 Terminated: 15          sleep "$t"
+== warm-uffd chunk 0 (warm, 0/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+scripts/bench-matrix.sh: line 24:  9658 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 10304 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 17535 Terminated: 15          sleep "$t"
+== warm-uffd-ws chunk 0 (warm, 0/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+scripts/bench-matrix.sh: line 24: 24409 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 24473 Terminated: 15          sleep "$t"
+scripts/bench-matrix.sh: line 24: 25352 Terminated: 15          sleep "$t"
+== restore-file chunk 2 (restore, 20/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+2026-11-30T03:33:31Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-201914.ips
+== restore-uffd chunk 1 (restore, 10/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 1 (restore, 10/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 1 (warm, 10/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+2026-11-30T03:35:25Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-203521.ips
+== warm-uffd chunk 1 (warm, 10/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 1 (warm, 10/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 3 (restore, 30/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+2026-11-30T03:37:24Z VM unresponsive; latest report: com.apple.Virtualization.VirtualMachine-2026-11-29-203719.ips
+== restore-uffd chunk 2 (restore, 20/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+warmpool: iteration 12 create: warmpoold: 500: firecracker PUT /snapshot/load: Put "http://firecracker/snapshot/load": dial unix /srv/warmpool/state/jail/firecracker/95928b716a8a/root/api.sock: connect: connection refused; firecracker log: 
+== restore-uffd-ws chunk 2 (restore, 20/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 2 (warm, 20/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 2 (warm, 20/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 2 (warm, 20/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 4 (restore, 40/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+== restore-uffd chunk 3 (restore, 30/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 3 (restore, 30/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 3 (warm, 30/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 3 (warm, 30/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 3 (warm, 30/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 5 (restore, 50/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+== restore-uffd chunk 4 (restore, 40/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 4 (restore, 40/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 4 (warm, 40/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 4 (warm, 40/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 4 (warm, 40/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 6 (restore, 60/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+== restore-uffd chunk 5 (restore, 50/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 5 (restore, 50/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 5 (warm, 50/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 5 (warm, 50/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 5 (warm, 50/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 7 (restore, 70/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+== restore-uffd chunk 6 (restore, 60/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 6 (restore, 60/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 6 (warm, 60/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 6 (warm, 60/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 6 (warm, 60/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 8 (restore, 80/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+== restore-uffd chunk 7 (restore, 70/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 7 (restore, 70/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 7 (warm, 70/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 7 (warm, 70/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 7 (warm, 70/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-file chunk 9 (restore, 90/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend file)
+== restore-uffd chunk 8 (restore, 80/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 8 (restore, 80/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 8 (warm, 80/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 8 (warm, 80/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 8 (warm, 80/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+== restore-uffd chunk 9 (restore, 90/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd)
+== restore-uffd-ws chunk 9 (restore, 90/100 done, warmpoold -mem 256 -vcpus 1 -pool 0 -backend uffd -prefetch)
+== warm-file chunk 9 (warm, 90/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend file)
+== warm-uffd chunk 9 (warm, 90/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd)
+== warm-uffd-ws chunk 9 (warm, 90/100 done, warmpoold -mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch)
+   cold ready_to_first_exec p50 2355.0 ms  p99 11408.9 ms  (n=50)
+   restore-file ready_to_first_exec p50 754.4 ms  p99 1903.3 ms  (n=100)
+   restore-uffd ready_to_first_exec p50 1608.9 ms  p99 3570.3 ms  (n=100)
+   restore-uffd-ws ready_to_first_exec p50 361.6 ms  p99 1121.6 ms  (n=100)
+   warm-file ready_to_first_exec p50 798.5 ms  p99 4920.5 ms  (n=100)
+   warm-uffd ready_to_first_exec p50 2076.5 ms  p99 4130.7 ms  (n=100)
+   warm-uffd-ws ready_to_first_exec p50 358.2 ms  p99 7180.5 ms  (n=100)
+crashes: 7

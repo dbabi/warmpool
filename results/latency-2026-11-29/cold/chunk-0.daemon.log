@@ -1,0 +1,7 @@
+2026/11/29 19:07:51.403908 vm: removing stale jail 10d8d9895b36
+2026/11/29 19:07:51.416249 vm: removing stale jail 2074e6621782
+2026/11/29 19:07:51.420752 vm: removing stale jail b1edce42eacb
+2026/11/29 19:07:51.426077 building template "base" from a cold boot
+2026/11/29 19:07:55.006057 template base ready (256 MiB, phases [{Name:jail Dur:7.680041ms} {Name:netns Dur:50.818834ms} {Name:spawn Dur:31.513875ms} {Name:configure+start Dur:34.439584ms} {Name:agent Dur:2.383100168s}])
+2026/11/29 19:07:56.834755 template base: recorded working set of 2025 faults (&{Faults:2026 Copied:1850 Zero:176 Prefetched:0 Exists:0 HandshakeDur:51.14625ms})
+2026/11/29 19:07:56.863312 serving on unix:/run/warmpool/warmpool.sock (pool 0, backend uffd)

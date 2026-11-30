@@ -1,0 +1,2 @@
+2026/11/29 19:56:20.749449 vm: removing stale jail 7c7dabef8c52
+2026/11/29 19:56:20.759331 serving on unix:/run/warmpool/warmpool.sock (pool 0, backend uffd)
