@@ -848,6 +848,7 @@ func TestAutoRaisesOnMissesUpToTheCeiling(t *testing.T) {
 func TestAutoLowersIdlePoolsToTheirFloor(t *testing.T) {
 	l := newLauncher()
 	l.templates["alt"] = true
+	l.delay = 30 * time.Millisecond // so a burst's refills cannot land between its creates
 	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Auto: &Auto{Max: 3, Idle: 150 * time.Millisecond, Forget: time.Hour, Total: 6}})
 	defer s.Close()
 	for _, tmpl := range []string{"base", "alt"} { // misses raise both to 3
@@ -957,6 +958,7 @@ func burst(t *testing.T, s *Service, template string, n int) {
 func TestAutoTotalCapsAllPools(t *testing.T) {
 	l := newLauncher()
 	l.templates["a"], l.templates["b"] = true, true
+	l.delay = 30 * time.Millisecond // so a burst's refills cannot land between its creates
 	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 3, Idle: time.Hour, Forget: time.Hour, Total: 4}})
 	defer s.Close()
 	burst(t, s, "a", 5)
@@ -1075,5 +1077,25 @@ func TestPoolsYieldToWaitingCreates(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if st := s.PoolStats(); st.Ready != 0 {
 		t.Fatalf("the pool refilled with the VM a create was waiting for: %+v", st)
+	}
+}
+
+func TestCloseEndsAWaitForAPlace(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: time.Hour})
+	if _, err := s.Create(context.Background(), "", ModeCold); err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { _, err := s.Create(context.Background(), "", ModeCold); errc <- err }()
+	waitFor(t, "a create waiting for a place", s.places.waiting)
+	go s.Close()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrShuttingDown) {
+			t.Fatalf("got %v, want ErrShuttingDown", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not end the wait")
 	}
 }
