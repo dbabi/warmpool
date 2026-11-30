@@ -186,8 +186,8 @@ func (m *Manager) prepare(rootfsSrc string, extra map[string]string) (_ *Machine
 	if err := runIP(nil, "netns", "add", ns); err != nil {
 		return mc, err
 	}
-	batch := fmt.Sprintf("link set lo up\ntuntap add dev %s mode tap user %d\naddr add %s/%d dev %s\nlink set %s up\n",
-		TapName, mc.uid, HostIP, NetPrefix, TapName, TapName)
+	batch := fmt.Sprintf("link set lo up\ntuntap add dev %s mode tap user %d\nlink set %s address %s\naddr add %s/%d dev %s\nlink set %s up\n",
+		TapName, mc.uid, TapName, HostMAC, HostIP, NetPrefix, TapName, TapName)
 	if err := runIP([]byte(batch), "-n", ns, "-batch", "-"); err != nil {
 		return mc, err
 	}
