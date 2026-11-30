@@ -107,6 +107,9 @@ func (f *fakeSvc) Destroy(id string) error {
 	return nil
 }
 func (f *fakeSvc) PoolStats() pool.Stats { return pool.Stats{Target: 2, Ready: 1} }
+func (f *fakeSvc) PoolsStats() map[string]pool.Stats {
+	return map[string]pool.Stats{"base": {Target: 2, Ready: 1}, "alt": {Target: 3, Ready: 3}}
+}
 
 func do(t *testing.T, h http.Handler, method, url, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -147,7 +150,8 @@ func TestAPIFlow(t *testing.T) {
 	if rec := do(t, h, "POST", "/v1/sessions/s1/snapshot", `{"template":"t1"}`); rec.Code != 201 {
 		t.Fatalf("snapshot: %d", rec.Code)
 	}
-	if rec := do(t, h, "GET", "/v1/stats", ""); !strings.Contains(rec.Body.String(), `"ready":1`) {
+	if rec := do(t, h, "GET", "/v1/stats", ""); !strings.Contains(rec.Body.String(), `"pool":{"target":2,"ready":1,`) ||
+		!strings.Contains(rec.Body.String(), `"alt":{"target":3,"ready":3,`) {
 		t.Fatalf("stats: %s", rec.Body)
 	}
 	if rec := do(t, h, "GET", "/v1/templates", ""); rec.Body.String() != "[\"base\"]\n" {

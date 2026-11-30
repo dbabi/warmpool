@@ -58,6 +58,9 @@ type Launcher interface {
 type Config struct {
 	DefaultTemplate string
 	PoolSize        int
+	// Pools gives other templates a warm pool each, by name, with that
+	// target. PoolSize stays DefaultTemplate's.
+	Pools           map[string]int
 	PoolConcurrency int
 	// RefillDelay holds pool refills after a hit (see pool.Config).
 	RefillDelay time.Duration
@@ -122,9 +125,9 @@ const CallSlots = 2
 
 // Service is safe for concurrent use.
 type Service struct {
-	cfg  Config
-	l    Launcher
-	pool *pool.Pool[Machine]
+	cfg   Config
+	l     Launcher
+	pools map[string]*pool.Pool[Machine] // by template
 
 	mu         sync.Mutex
 	sessions   map[string]*Session
@@ -171,29 +174,49 @@ func New(l Launcher, cfg Config) *Service {
 	if cfg.MaxSessions == 0 {
 		cfg.MaxSessions = 16
 	}
-	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}}
+	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}, pools: map[string]*pool.Pool[Machine]{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	if cfg.PoolSize > 0 && cfg.DefaultTemplate != "" {
-		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate, cfg.CreateTimeout},
-			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
+	targets := map[string]int{}
+	for name, n := range cfg.Pools {
+		targets[name] = n
+	}
+	if cfg.DefaultTemplate != "" {
+		targets[cfg.DefaultTemplate] = cfg.PoolSize
+	}
+	for name, n := range targets {
+		if n > 0 {
+			s.pools[name] = pool.New[Machine](poolFactory{l, name, cfg.CreateTimeout},
+				pool.Config{Target: n, Concurrency: cfg.PoolConcurrency, RefillDelay: cfg.RefillDelay})
+		}
 	}
 	return s
 }
 
-// PoolStats reports warm pool counters (zero value without a pool).
+// PoolStats reports the default template's pool (zero value without one).
 func (s *Service) PoolStats() pool.Stats {
-	if s.pool == nil {
-		return pool.Stats{}
+	if p := s.pools[s.cfg.DefaultTemplate]; p != nil {
+		return p.Stats()
 	}
-	return s.pool.Stats()
+	return pool.Stats{}
 }
 
-// WaitPool blocks until the pool is full.
-func (s *Service) WaitPool(ctx context.Context) error {
-	if s.pool == nil {
-		return nil
+// PoolsStats reports every template's pool, by template.
+func (s *Service) PoolsStats() map[string]pool.Stats {
+	out := make(map[string]pool.Stats, len(s.pools))
+	for name, p := range s.pools {
+		out[name] = p.Stats()
 	}
-	return s.pool.WaitReady(ctx, s.cfg.PoolSize)
+	return out
+}
+
+// WaitPool blocks until every pool is full.
+func (s *Service) WaitPool(ctx context.Context) error {
+	for _, p := range s.pools {
+		if err := p.WaitReady(ctx, p.Stats().Target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Create starts a session.
@@ -278,8 +301,8 @@ func (s *Service) obtain(ctx context.Context, template string, mode Mode) (Machi
 	case mode == ModeCold:
 		m, err := s.l.Boot(ctx)
 		return m, SourceCold, err
-	case mode == ModeAuto && s.pool != nil && template == s.cfg.DefaultTemplate:
-		m, hit, err := s.pool.TryGet()
+	case mode == ModeAuto && s.pools[template] != nil:
+		m, hit, err := s.pools[template].TryGet()
 		if err != nil {
 			return nil, SourceWarm, err
 		}
@@ -564,7 +587,7 @@ func (s *Service) Close() {
 	wg.Wait()
 	// No Add can follow: closed stops Creates, and the map is now empty.
 	s.wg.Wait()
-	if s.pool != nil {
-		s.pool.Close()
+	for _, p := range s.pools {
+		p.Close()
 	}
 }

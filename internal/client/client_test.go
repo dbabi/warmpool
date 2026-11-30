@@ -31,6 +31,9 @@ func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)        {
 func (stubSvc) Destroy(string) error                                           { return nil }
 func (stubSvc) List() []*service.Session                                       { return nil }
 func (stubSvc) PoolStats() pool.Stats                                          { return pool.Stats{Target: 1, Ready: 1} }
+func (stubSvc) PoolsStats() map[string]pool.Stats {
+	return map[string]pool.Stats{"base": {Target: 1, Ready: 1}, "alt": {Target: 2, Ready: 1}}
+}
 
 func TestClientOverUnixSocket(t *testing.T) {
 	dir, _ := os.MkdirTemp("", "warmpool-cl")
@@ -45,6 +48,10 @@ func TestClientOverUnixSocket(t *testing.T) {
 	defer srv.Close()
 	c := New(sock)
 	ctx := context.Background()
+	st, err := c.Stats(ctx)
+	if err != nil || st.Pool.Target != 1 || st.Pools["alt"].Target != 2 || st.Pools["base"].Ready != 1 {
+		t.Fatalf("stats %+v %v", st, err)
+	}
 	s, err := c.Create(ctx, "base", service.ModeCold)
 	if err != nil || s.ID != "x" || s.Template != "base" || s.Source != "cold" {
 		t.Fatalf("%+v %v", s, err)

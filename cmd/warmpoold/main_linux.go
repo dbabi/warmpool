@@ -32,6 +32,7 @@ func main() {
 		kernel   = flag.String("kernel", "/srv/warmpool/images/vmlinux", "guest kernel")
 		rootfs   = flag.String("rootfs", "/srv/warmpool/images/rootfs.ext4", "base rootfs")
 		poolSize = flag.Int("pool", 4, "warm pool size (0 disables)")
+		poolsF   = flag.String("pools", "", "warm pools for other templates, as name=n,name=n (each template must exist)")
 		poolPar  = flag.Int("pool-concurrency", 2, "parallel restores while refilling")
 		refillD  = flag.Duration("refill-delay", 0, "hold pool refills this long after a hit, so they do not compete with the claimed VM")
 		maxSess  = flag.Int("max-sessions", 16, "concurrent sessions")
@@ -53,6 +54,14 @@ func main() {
 	if err := checkCounts(*maxSess, *poolSize, *poolPar); err != nil {
 		log.Fatal(err)
 	}
+	pools, err := parsePools(*poolsF, *tmpl)
+	if err != nil {
+		log.Fatal(err)
+	}
+	pooled := *poolSize
+	for _, n := range pools {
+		pooled += n
+	}
 	if *tcp != "" {
 		if err := api.CheckLoopback(*tcp); err != nil {
 			log.Fatal(err)
@@ -65,7 +74,7 @@ func main() {
 	defer lock.Close()
 	m, err := vm.NewManager(vm.Config{
 		Firecracker: *fcBin, Jailer: *jailer, Kernel: *kernel, BaseRootfs: *rootfs, StateDir: *state,
-		MaxVMs: *maxSess + *poolSize + *poolPar + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
+		MaxVMs: *maxSess + pooled + *poolPar + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -88,6 +97,29 @@ func main() {
 		if *record || (*prefetch && t.WorkingSet == 0) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			err := recordWorkingSet(ctx, m, *tmpl)
+			cancel()
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+
+	for name := range pools {
+		t, err := m.LoadTemplate(name)
+		if err != nil {
+			log.Fatalf("-pools: template %q: %v (save one with POST /v1/sessions/{id}/snapshot)", name, err)
+		}
+		if err := sameSize(t, m.Config()); err != nil {
+			log.Fatalf("-pools: %v", err)
+		}
+		if w := templateWarning(t.Name, t.Source); w != "" {
+			log.Print(w)
+		}
+		// As for -template: a pool must not fill before -prefetch has a
+		// working set to load.
+		if *prefetch && t.WorkingSet == 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			err := recordWorkingSet(ctx, m, name)
 			cancel()
 			if err != nil {
 				log.Fatal(err)
@@ -118,10 +150,13 @@ func main() {
 		}
 		ls = append(ls, tl)
 	}
-	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize,
+	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize, Pools: pools,
 		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess})
 	h := api.Handler(svc, func() any { return m.Templates() })
 	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
+	for name, n := range pools {
+		log.Printf("pool %d for template %s", n, name)
+	}
 	if tl != nil {
 		log.Printf("serving on tcp:%s", tl.Addr())
 	}

@@ -439,3 +439,17 @@ Leaving the thread locked so that Go would end it (the design's first text) fail
 main thread: Go parks the main thread instead of ending it, and a main thread parked in a
 session's netns keeps that netns alive. That showed up in 1 of 5 `-race` runs of the
 root-only test.
+
+**Each template can have its own warm pool (#8, step 1).** `-pools name=n,name=n` gives
+other templates a warm pool each. `-pool` stays the size of `-template`'s pool, so with no
+`-pools` warmpoold runs exactly as before. An auto-mode create claims from its own
+template's pool; a template with no pool restores on demand, as before. A `-pools`
+template must exist at startup, because only a client snapshot makes one: warmpoold does
+not build it. The same startup checks apply to it as to `-template`: its size must match
+`-mem`, warmpoold warns when it was saved from a session, and with `-prefetch` its working
+set is recorded before its pool fills. `GET /v1/stats` keeps `pool` as the default
+template's pool, which the client and the scripts read, and adds `pools` with every
+template's. `warmpool isolation` counts the VMs of every pool, or its teardown check would
+fail once a second pool holds VMs. This step keeps fixed targets, one refill hold and
+concurrency cap per pool, and a VM cap that adds up every pool. A shared refill cap and
+hold, demand-driven targets and one VM budget are the next steps of #8.

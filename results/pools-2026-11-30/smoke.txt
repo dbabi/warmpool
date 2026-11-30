@@ -1,0 +1,9 @@
+{"template":"alt-smoke"}
+
+stats: {"pool":{"target":1,"ready":1,"inflight":0,"hits":0,"misses":0,"created":1,"failed":0},"pools":{"alt-smoke":{"target":2,"ready":2,"inflight":0,"hits":0,"misses":0,"created":2,"failed":0},"base":{"target":1,"ready":1,"inflight":0,"hits":0,"misses":0,"created":1,"failed":0}},"sessions":0}
+create alt-smoke: source=warm marker="stdout":"from-alt\n"
+create alt-smoke: source=warm marker="stdout":"from-alt\n"
+stats: {"pool":{"target":1,"ready":1,"inflight":0,"hits":0,"misses":0,"created":1,"failed":0},"pools":{"alt-smoke":{"target":2,"ready":0,"inflight":2,"hits":2,"misses":0,"created":2,"failed":0},"base":{"target":1,"ready":1,"inflight":0,"hits":0,"misses":0,"created":1,"failed":0}},"sessions":0}
+2026/11/30 14:37:56.238906 warning: pool template "alt-smoke" was not built by warmpoold (source: session 781b4ae39ac6 from base): every pool VM starts inside that saved state; pick another -template 
+2026/11/30 14:37:57.991019 template alt-smoke: recorded working set of 2024 faults (&{Faults:2024 Copied:1905 Zero:119 Prefetched:0 Exists:0 HandshakeDur:33.117628ms})
+2026/11/30 14:37:58.005817 pool 2 for template alt-smoke

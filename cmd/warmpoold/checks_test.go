@@ -72,3 +72,18 @@ func TestTemplateWarning(t *testing.T) {
 		t.Fatal(w)
 	}
 }
+
+func TestParsePools(t *testing.T) {
+	got, err := parsePools("alt=2,py-3=1", "base")
+	if err != nil || len(got) != 2 || got["alt"] != 2 || got["py-3"] != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got, err := parsePools("", "base"); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	for _, bad := range []string{"alt", "alt=0", "alt=-1", "alt=x", "Alt=1", "a/b=1", "base=2", "alt=1,alt=2", "alt=1,"} {
+		if _, err := parsePools(bad, "base"); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
