@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -217,4 +218,51 @@ func TestRejectsOversizedRegion(t *testing.T) {
 	if h.Err() == nil {
 		t.Fatal("region larger than file accepted")
 	}
+}
+
+// A fault while reading the memory file (here the file shrank under the
+// mapping, so the read raises SIGBUS) must stop this handler, not crash the
+// process and every other microVM's handler with it.
+func TestFaultingMemoryFileStopsHandler(t *testing.T) {
+	memPath, _ := writeMemFile(t, 2)
+	sock := filepath.Join(t.TempDir(), "uffd.sock")
+	h, err := Listen(sock, memPath, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	fd, mem := newUffd(t, 2*4096)
+	sendHandshake(t, sock, fd, []Region{{BaseHostVirtAddr: uint64(uintptr(unsafe.Pointer(&mem[0]))), Size: 2 * 4096, PageSize: 4096}})
+	<-h.Ready()
+	if err := os.Truncate(memPath, 4096); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan byte, 1)
+	go func() { got <- mem[4096] }() // faults page 1, now past the file's end
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatalf("handler still serving; stats %+v", h.Stats())
+	}
+	if err := h.Err(); err == nil || !strings.Contains(err.Error(), "faulted") {
+		t.Fatalf("err %v, want a fault", err)
+	}
+	// With every copy of the uffd closed, the kernel serves the pending
+	// fault itself. Wait for that, so cleanup does not unmap under it.
+	h.Close()
+	unix.Close(fd)
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("faulting thread still blocked")
+	}
+}
+
+func TestFaultErrRepanicsOtherPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a non-fault panic was turned into an error")
+		}
+	}()
+	_ = faultErr("bug")
 }

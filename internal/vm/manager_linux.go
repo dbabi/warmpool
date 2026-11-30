@@ -23,6 +23,7 @@ import (
 	"github.com/dbabi/warmpool/internal/agentproto"
 	"github.com/dbabi/warmpool/internal/fc"
 	"github.com/dbabi/warmpool/internal/uffd"
+	"golang.org/x/sys/unix"
 )
 
 // Backend selects how restored guest memory is populated.
@@ -100,6 +101,9 @@ func NewManager(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	m.cleanupStale()
+	if _, err := startReaper(filepath.Dir(cfg.jailDir("x")), m.cgroupDir()); err != nil {
+		return nil, fmt.Errorf("vm: start reaper: %w", err)
+	}
 	return m, nil
 }
 
@@ -256,7 +260,9 @@ func (m *Manager) spawn(mc *Machine) error {
 	}
 	cmd := exec.Command(m.cfg.Jailer, args...)
 	cmd.Stdout, cmd.Stderr = lf, lf
-	// Kill the microVM if warmpoold dies, so none outlive the daemon.
+	// Pdeathsig covers only the jailer: the kernel clears it when the jailer
+	// switches to the VM's uid to exec Firecracker. The Manager's reaper
+	// kills Firecrackers that outlive warmpoold.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start jailer: %w", err)
@@ -554,26 +560,19 @@ func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error)
 	if err := mc.api.CreateSnapshot(ctx, fc.SnapshotCreate{SnapshotType: "Full", SnapshotPath: jailSnapSt, MemFilePath: jailSnapMem}); err != nil {
 		return nil, err
 	}
-	if out, err := exec.Command("cp", "--reflink=always", m.cfg.hostPath(mc.ID, jailRootfs), filepath.Join(tmp, "rootfs.ext4")).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("reflink rootfs: %v: %s", err, out)
+	if err := cloneFromJail(m.cfg.hostPath(mc.ID, jailRootfs), filepath.Join(tmp, "rootfs.ext4")); err != nil {
+		return nil, err
 	}
 	if err := mc.api.Resume(ctx); err != nil {
 		return nil, err
 	}
 	resumed = true
 	for src, dst := range map[string]string{jailSnapSt: "vmstate", jailSnapMem: "mem"} {
-		if err := os.Rename(m.cfg.hostPath(mc.ID, src), filepath.Join(tmp, dst)); err != nil {
+		p := m.cfg.hostPath(mc.ID, src)
+		if err := cloneFromJail(p, filepath.Join(tmp, dst)); err != nil {
 			return nil, err
 		}
-	}
-	for _, f := range []string{"vmstate", "mem", "rootfs.ext4"} {
-		p := filepath.Join(tmp, f)
-		if err := os.Chown(p, 0, 0); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(p, 0o644); err != nil {
-			return nil, err
-		}
+		_ = os.Remove(p) // the template has its own copy
 	}
 	src := "boot"
 	if mc.Template != "" {
@@ -590,6 +589,42 @@ func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error)
 		return nil, err
 	}
 	return t, nil
+}
+
+// cloneFromJail reflinks a file from a jail into a new file dst that root
+// creates with mode 0644. The jailed uid owns the chroot root, so its
+// entries are untrusted: never follow a symlink (root would act on a host
+// path), open only a regular file (a FIFO would block), and never adopt the
+// jail's inode, which a jailed process may still hold open for writing and
+// could truncate under the uffd handler's mapping.
+func cloneFromJail(src, dst string) error {
+	in, err := os.OpenFile(src, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("vm: %s is not a regular file", src)
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlFileClone(int(out.Fd()), int(in.Fd())); err != nil {
+		out.Close()
+		return fmt.Errorf("vm: reflink %s: %w", src, err)
+	}
+	// Set explicitly so the umask cannot narrow it: restored jails read
+	// vmstate and mem as their own uid.
+	if err := out.Chmod(0o644); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // SaveWorkingSet stores page offsets for Prefetch restores of a template.
