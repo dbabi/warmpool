@@ -1,0 +1,1 @@
+2026-11-30T17:32:41Z VM died 7 s after warmpoold started for warm-best-ksm pool=16 (ha.stderr.log: "vm state change: VirtualMachineStateError", then "The virtual machine is no longer live"); no crash report in ~/Library/Logs/DiagnosticReports. The run hung until 18:45Z, when the VM was force-stopped and restarted.

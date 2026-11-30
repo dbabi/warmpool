@@ -1,0 +1,6 @@
+2026/11/30 12:11:25.848321 KSM on: ksmd runs, and warmpoold's children (jailer, Firecracker) inherit PR_SET_MEMORY_MERGE
+2026/11/30 12:11:25.848974 vm: removing stale jail a28ded23f5b6
+2026/11/30 12:11:25.856366 vm: removing stale jail a75195460c74
+2026/11/30 12:11:25.858564 vm: removing stale jail b40be2a4007f
+2026/11/30 12:11:25.860862 vm: removing stale jail fdff4311db2d
+2026/11/30 12:11:25.865939 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
