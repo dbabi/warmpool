@@ -58,3 +58,18 @@ func lockHost(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// templateWarning returns a warning when the pool template was not built by
+// warmpoold itself (its meta.json source is not "boot"): every pool VM then
+// starts inside one saved session's state (#25), and -prewarm runs its
+// warm-up commands there (DECISIONS.md, Prewarm). Empty when it is ours.
+func templateWarning(name, source string) string {
+	if source == "boot" {
+		return ""
+	}
+	if source == "" {
+		source = "unknown"
+	}
+	return fmt.Sprintf("warning: pool template %q was not built by warmpoold (source: %s): "+
+		"every pool VM starts inside that saved state; pick another -template if that is not intended", name, source)
+}

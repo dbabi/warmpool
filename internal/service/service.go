@@ -506,6 +506,12 @@ func (s *Service) Snapshot(ctx context.Context, id, template string) error {
 	if template == "" || s.l.HasTemplate(template) {
 		return fmt.Errorf("%w: template name %q empty or taken", ErrBadRequest, template)
 	}
+	// The default template is the pool's. A free default name means the
+	// daemon builds it at its next start; a client's state saved there would
+	// be served to every pool VM instead (#25).
+	if template == s.cfg.DefaultTemplate {
+		return fmt.Errorf("%w: %q is the pool's template name; pick another", ErrBadRequest, template)
+	}
 	return s.with(ctx, id, true, func(sess *Session) error {
 		ctx, cancel := sess.opContext(ctx, opTimeout)
 		defer cancel()
