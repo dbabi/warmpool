@@ -488,6 +488,20 @@ func (s *Service) allPools() map[string]*pool.Pool[Machine] {
 	return out
 }
 
+// VMStats is the VM budget (#8): units in all, free, and creates waiting
+// for one.
+type VMStats struct {
+	Budget  int `json:"budget"`
+	Free    int `json:"free"`
+	Waiting int `json:"waiting"`
+}
+
+// VMs reports the VM budget.
+func (s *Service) VMs() VMStats {
+	free, waiting := s.units.stats()
+	return VMStats{Budget: s.cfg.MaxVMs, Free: free, Waiting: waiting}
+}
+
 // PoolsStats reports every template's pool, by template.
 func (s *Service) PoolsStats() map[string]pool.Stats {
 	out := map[string]pool.Stats{}
