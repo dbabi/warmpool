@@ -142,9 +142,14 @@ func (a *Agent) put(req *agentproto.Request) (*agentproto.Response, error) {
 	if len(req.Data) > agentproto.MaxFile {
 		return nil, fmt.Errorf("file larger than %d bytes", agentproto.MaxFile)
 	}
-	mode := fs.FileMode(req.Mode).Perm()
-	if mode == 0 {
-		mode = 0o644
+	// A given mode applies as is, 0 included. With none, an existing regular
+	// file keeps its permission bits, as shell ">" and cp do; anything else
+	// (no file, a symlink, which put replaces) gets 0644.
+	mode := fs.FileMode(0o644)
+	if req.Mode != nil {
+		mode = fs.FileMode(*req.Mode).Perm()
+	} else if fi, err := os.Lstat(req.Path); err == nil && fi.Mode().IsRegular() {
+		mode = fi.Mode().Perm()
 	}
 	dir := filepath.Dir(req.Path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

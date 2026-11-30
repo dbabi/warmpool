@@ -268,7 +268,8 @@ func TestCapBuffer(t *testing.T) {
 func TestPutGet(t *testing.T) {
 	a := newAgent()
 	p := filepath.Join(t.TempDir(), "sub", "f.txt")
-	if r := run(t, a, agentproto.Request{Op: agentproto.OpPut, Path: p, Data: []byte("hello"), Mode: 0o600}); r.Error != "" {
+	m600 := uint32(0o600)
+	if r := run(t, a, agentproto.Request{Op: agentproto.OpPut, Path: p, Data: []byte("hello"), Mode: &m600}); r.Error != "" {
 		t.Fatal(r.Error)
 	}
 	fi, err := os.Stat(p)
@@ -442,5 +443,60 @@ func TestServeOverTCP(t *testing.T) {
 		if err != nil || string(resp.Stdout) != "x\n" {
 			t.Fatalf("%v %+v", err, resp)
 		}
+	}
+}
+
+func TestPutModes(t *testing.T) {
+	a := newAgent()
+	dir := t.TempDir()
+	put := func(p string, mode *uint32) {
+		t.Helper()
+		if r := run(t, a, agentproto.Request{Op: agentproto.OpPut, Path: p, Data: []byte("x"), Mode: mode}); r.Error != "" {
+			t.Fatal(r.Error)
+		}
+	}
+	perm := func(p string) os.FileMode {
+		t.Helper()
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	zero := uint32(0)
+	put(filepath.Join(dir, "zero"), &zero)
+	if m := perm(filepath.Join(dir, "zero")); m != 0 { // Stat only: a non-root test cannot read it back
+		t.Fatalf("mode 0 gave %o", m)
+	}
+	put(filepath.Join(dir, "new"), nil)
+	if m := perm(filepath.Join(dir, "new")); m != 0o644 {
+		t.Fatalf("new file without mode: %o", m)
+	}
+	script := filepath.Join(dir, "script")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(script, nil)
+	if m := perm(script); m != 0o755 {
+		t.Fatalf("put without mode over a 0755 file gave %o", m)
+	}
+	// A symlink is replaced, not followed, and its target keeps its mode.
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	put(link, nil)
+	if fi, _ := os.Lstat(link); !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("symlink not replaced by a 0644 file: %v", fi.Mode())
+	}
+	if m := perm(target); m != 0o600 {
+		t.Fatalf("target changed to %o", m)
 	}
 }
