@@ -17,6 +17,7 @@ type fakeFactory struct {
 	cur, peak atomic.Int32
 	delay     time.Duration
 	failFirst atomic.Int32 // fail this many Creates
+	deferNext atomic.Int32 // then return ErrDefer from this many
 	failTimes []time.Time
 	block     chan struct{} // if set, Create waits on it or ctx
 	// finishOnCancel makes Create wait for ctx to end and then succeed
@@ -46,6 +47,9 @@ func (f *fakeFactory) Create(ctx context.Context) (int, error) {
 		<-ctx.Done()
 	}
 	time.Sleep(f.delay)
+	if f.deferNext.Add(-1) >= 0 {
+		return 0, ErrDefer
+	}
 	if f.failFirst.Add(-1) >= 0 {
 		f.mu.Lock()
 		f.failTimes = append(f.failTimes, time.Now())
@@ -487,5 +491,48 @@ func TestOldest(t *testing.T) {
 	f.Destroy(it)
 	if d := p.Oldest(); d < 30*time.Millisecond || d > time.Second {
 		t.Fatalf("after a claim the second item is oldest: %v", d)
+	}
+}
+
+// A pool that emptied stays exempt from the shared hold until it is full
+// again, so a create that defers is retried past the hold (#47).
+func TestSharedExemptUntilFull(t *testing.T) {
+	fa, fb := newFake(), newFake()
+	sh := NewShared(2, time.Hour)
+	a := New[int](fa, Config{Target: 1, Shared: sh, MinBackoff: 10 * time.Millisecond})
+	b := New[int](fb, Config{Target: 2, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	_ = a.WaitReady(context.Background(), 1)
+	_ = b.WaitReady(context.Background(), 2)
+	ib, _, _ := b.TryGet() // arms the hour-long hold
+	fb.Destroy(ib)
+	fa.deferNext.Store(1)    // a's next Create defers once
+	ia, hit, _ := a.TryGet() // empties a
+	if !hit {
+		t.Fatal("want a hit in a")
+	}
+	fa.Destroy(ia)
+	waitFor(t, "a refilled past the hold after its deferred create", func() bool { return a.Stats().Ready == 1 })
+}
+
+// ErrDefer keeps a backoff that a real failure set (#47).
+func TestDeferKeepsABackoff(t *testing.T) {
+	f := newFake()
+	f.block = make(chan struct{})
+	p := New[int](f, Config{Target: 1, MinBackoff: 10 * time.Millisecond})
+	defer p.Close()
+	waitFor(t, "a create in flight", func() bool { return p.Stats().Inflight == 1 })
+	far := time.Now().Add(time.Hour)
+	p.mu.Lock()
+	p.retryAt = far // as if a failure had backed off this long
+	p.mu.Unlock()
+	f.deferNext.Store(1)
+	close(f.block)
+	waitFor(t, "the deferred create", func() bool { return p.Stats().Inflight == 0 })
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.retryAt.Before(far) {
+		t.Fatalf("ErrDefer moved retryAt up to %v, before the backoff's %v", p.retryAt, far)
 	}
 }

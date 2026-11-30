@@ -28,14 +28,17 @@ func (f *fair) tryTake() bool {
 }
 
 // take takes a unit, waiting in FIFO order until deadline or ctx ends.
-// When it has to wait, it calls onWait once (it may free a unit). It
-// returns ctx's error, or errNoRoom at the deadline.
-func (f *fair) take(ctx context.Context, deadline time.Time, onWait func()) error {
+// When it has to wait it calls onWait once, which may free a unit (an
+// eviction). If that freed one and nobody waits ahead, take waits for it
+// even past the deadline, bounded by ctx: so with no wait at all (a
+// deadline already passed), a create can still take another template's
+// idle VM. It returns ctx's error, or errNoRoom.
+func (f *fair) take(ctx context.Context, deadline time.Time, onWait func() bool) error {
 	if f.tryTake() {
 		return nil
 	}
 	wait := time.Until(deadline)
-	if wait <= 0 {
+	if wait <= 0 && onWait == nil {
 		return errNoRoom
 	}
 	w := make(chan struct{})
@@ -45,18 +48,21 @@ func (f *fair) take(ctx context.Context, deadline time.Time, onWait func()) erro
 		f.mu.Unlock()
 		return nil
 	}
+	first := len(f.waiters) == 0
 	f.waiters = append(f.waiters, w)
 	f.mu.Unlock()
-	if onWait != nil {
-		onWait()
+	freed := onWait != nil && onWait()
+	var timeout <-chan time.Time // nil: wait for the freed unit, bounded by ctx
+	if wait > 0 || !freed || !first {
+		t := time.NewTimer(max(wait, 0))
+		defer t.Stop()
+		timeout = t.C
 	}
-	t := time.NewTimer(wait)
-	defer t.Stop()
 	var err error
 	select {
 	case <-w:
 		return nil
-	case <-t.C:
+	case <-timeout:
 		err = errNoRoom
 	case <-ctx.Done():
 		err = ctx.Err()

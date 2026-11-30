@@ -1100,6 +1100,115 @@ func TestCloseEndsAWaitForAPlace(t *testing.T) {
 	}
 }
 
+// gatedPreparer fails its first `fails` Prepares, and waits for gate.
+type gatedPreparer struct {
+	*fakeLauncher
+	gate  chan struct{}
+	fails atomic.Int32
+	calls atomic.Int32
+}
+
+func (l *gatedPreparer) Prepare(ctx context.Context, template string) error {
+	l.calls.Add(1)
+	select {
+	case <-l.gate:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if l.fails.Add(-1) >= 0 {
+		return errors.New("recording failed")
+	}
+	return nil
+}
+
+func TestTotalHoldsWhileTemplatesArePrepared(t *testing.T) {
+	l := &gatedPreparer{fakeLauncher: newLauncher(), gate: make(chan struct{})}
+	l.templates["a"], l.templates["b"] = true, true
+	l.delay = 30 * time.Millisecond
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 4, Idle: time.Hour, Forget: time.Hour, Total: 4}})
+	defer s.Close()
+	burst(t, s, "a", 5)
+	burst(t, s, "b", 5) // while a is unprepared, its want of 4 is not a target
+	close(l.gate)
+	waitFor(t, "both prepared", func() bool { return l.calls.Load() == 2 })
+	time.Sleep(50 * time.Millisecond)
+	st := s.PoolsStats()
+	if sum := st["a"].Target + st["b"].Target; sum > 4 {
+		t.Fatalf("targets a %d + b %d = %d, over Total 4", st["a"].Target, st["b"].Target, sum)
+	}
+}
+
+func TestAFailedPrepareIsRetriedAtTheCeiling(t *testing.T) {
+	l := &gatedPreparer{fakeLauncher: newLauncher(), gate: make(chan struct{})}
+	close(l.gate)
+	l.fails.Store(1)
+	l.templates["a"] = true
+	l.delay = 30 * time.Millisecond
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 2, Idle: time.Hour, Forget: time.Hour}})
+	s.prepareRetry = 20 * time.Millisecond
+	defer s.Close()
+	burst(t, s, "a", 4) // want reaches the ceiling, 2; the first Prepare fails
+	waitFor(t, "the first Prepare", func() bool { return l.calls.Load() == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if _, err := s.Create(context.Background(), "a", ModeAuto); err != nil { // a miss at the ceiling retries
+		t.Fatal(err)
+	}
+	waitFor(t, "a's pool after the retry", func() bool { return s.PoolsStats()["a"].Ready == 2 })
+}
+
+func TestEvictionWorksWithNoAdmitWait(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"], l.templates["other"] = true, true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Pools: map[string]int{"alt": 2}, MaxVMs: 3})
+	defer s.Close()
+	if err := s.WaitPool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Create(context.Background(), "other", ModeAuto)
+	if err != nil || sess.Source != SourceRestore {
+		t.Fatalf("%+v %v: want a restore after an eviction, with no -admit-wait", sess, err)
+	}
+	if st := s.PoolsStats(); st["base"].Evicted+st["alt"].Evicted != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestCloseWaitsForAnEvictedVMsTeardown(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"], l.templates["other"] = true, true
+	s := New(l, Config{DefaultTemplate: "base", Pools: map[string]int{"alt": 1}, MaxVMs: 1})
+	if err := s.WaitPool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	l.destroyGate = make(chan struct{}) // the evicted VM's teardown hangs
+	go func() { _, _ = s.Create(context.Background(), "other", ModeAuto) }()
+	waitFor(t, "the eviction", func() bool { return s.PoolsStats()["alt"].Evicted == 1 })
+	closed := make(chan struct{})
+	go func() { s.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while an evicted VM was still being torn down")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(l.destroyGate)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if n := l.live.Load(); n != 0 {
+		t.Fatalf("%d machines live after Close", n)
+	}
+}
+
+func TestDefaultBudgetCountsAutoMax(t *testing.T) {
+	s := New(newLauncher(), Config{DefaultTemplate: "base", MaxSessions: 2, PoolConcurrency: 1, Auto: &Auto{Max: 4}})
+	defer s.Close()
+	if got := s.cfg.MaxVMs; got != 2+1+4 {
+		t.Fatalf("budget %d, want MaxSessions 2 + PoolConcurrency 1 + Total 4", got)
+	}
+}
+
 func TestVMStats(t *testing.T) {
 	l := newLauncher()
 	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, MaxSessions: 2, MaxVMs: 3})
