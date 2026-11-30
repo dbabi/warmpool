@@ -23,7 +23,7 @@ func (stubSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*servi
 	if id != "x" {
 		return nil, service.ErrNotFound
 	}
-	return &service.ExecResult{ExitCode: 1, Stdout: r.Argv[2], Stderr: "bad\n"}, nil
+	return &service.ExecResult{ExitCode: 1, Stdout: r.Argv[2] + r.Stdin, Stderr: "bad\n" + r.Stdin}, nil
 }
 func (stubSvc) PutFile(context.Context, string, string, []byte, uint32) error { return nil }
 func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)       { return []byte{0, 1}, nil }
@@ -51,6 +51,11 @@ func TestClientOverUnixSocket(t *testing.T) {
 	out, err := c.Sh(ctx, "x", "echo")
 	if err == nil || out != "echo" {
 		t.Fatalf("Sh should fail on exit 1: %q %v", out, err)
+	}
+	// Bytes that are not UTF-8 survive the JSON round trip both ways.
+	raw := "\xff\xfeA\x80"
+	if r, err := c.Exec(ctx, "x", service.ExecRequest{Argv: []string{"sh", "-c", ""}, Stdin: raw}); err != nil || r.Stdout != raw || r.Stderr != "bad\n"+raw {
+		t.Fatalf("binary exec: %q %q %v", r.Stdout, r.Stderr, err)
 	}
 	var ae *Error
 	if _, err := c.Exec(ctx, "nope", service.ExecRequest{Argv: []string{"a", "b", "c"}}); !errors.As(err, &ae) || ae.Status != 404 {

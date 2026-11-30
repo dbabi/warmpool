@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbabi/warmpool/internal/service"
 )
@@ -97,11 +98,30 @@ func (c *Client) Get(ctx context.Context, id string) (*service.Session, error) {
 	return &s, err
 }
 
-// Exec runs argv in a session.
+// Exec runs argv in a session. Stdin, stdout and stderr keep their exact
+// bytes: whatever is not UTF-8 travels base64-encoded in stdin_b64,
+// stdout_b64 and stderr_b64, since a JSON string carries only UTF-8.
 func (c *Client) Exec(ctx context.Context, id string, r service.ExecRequest) (*service.ExecResult, error) {
-	var res service.ExecResult
-	err := c.do(ctx, "POST", "/v1/sessions/"+url.PathEscape(id)+"/exec", jsonBody(r), &res)
-	return &res, err
+	req := struct {
+		service.ExecRequest
+		StdinB64 []byte `json:"stdin_b64,omitempty"`
+	}{ExecRequest: r}
+	if !utf8.ValidString(r.Stdin) {
+		req.Stdin, req.StdinB64 = "", []byte(r.Stdin)
+	}
+	var res struct {
+		service.ExecResult
+		StdoutB64 []byte `json:"stdout_b64"`
+		StderrB64 []byte `json:"stderr_b64"`
+	}
+	err := c.do(ctx, "POST", "/v1/sessions/"+url.PathEscape(id)+"/exec", jsonBody(req), &res)
+	if res.StdoutB64 != nil {
+		res.Stdout = string(res.StdoutB64)
+	}
+	if res.StderrB64 != nil {
+		res.Stderr = string(res.StderrB64)
+	}
+	return &res.ExecResult, err
 }
 
 // Sh runs a shell command and returns stdout, failing on a nonzero exit.

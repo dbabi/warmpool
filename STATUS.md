@@ -21,6 +21,14 @@ Updated 2026-11-29 19:45 MST.
 - An adversarial code review workflow is running.
 
 ## Blocked / degraded
+- **The existing `warmpool` Lima instance still forwards guest 127.0.0.1:18150-18159 to the
+  Mac's 127.0.0.1.** Lima copies `lima/warmpool.yaml` into `~/.lima/warmpool/lima.yaml` only
+  at `limactl create`, so the change that forwards nothing has not reached this instance
+  (the review workflow does not run limactl). warmpoold's TCP listener has no
+  authentication, so do not start warmpoold with `-listen` in this VM until it is updated
+  (no script does). To update it, with nothing running in the VM: `limactl stop warmpool`,
+  then `limactl edit warmpool` (replace its `portForwards` block with the one in
+  `lima/warmpool.yaml`), then `limactl start warmpool`.
 - **macOS Hypervisor.framework aborts the Lima VM under nested KVM load** (assertion in
   `VcpuStateManager::set_pstate`). It hit this VM 5 times so far and also other workflows'
   nested VMs. Hiding BTI/PAC from the guest did not help. Details: `results/hvf-crash/`.

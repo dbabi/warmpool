@@ -6,16 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbabi/warmpool/internal/agentproto"
 	"github.com/dbabi/warmpool/internal/pool"
 	"github.com/dbabi/warmpool/internal/service"
+	"github.com/dbabi/warmpool/internal/vm"
 )
 
 // Service is what the API needs from service.Service.
@@ -34,8 +37,14 @@ type Service interface {
 // TemplateLister lists templates for GET /v1/templates.
 type TemplateLister func() any
 
-// MaxFile caps a file upload or download.
-const MaxFile = 32 << 20
+// MaxFile caps a file upload or download. The API enforces it on uploads;
+// the guest agent refuses to read a larger file.
+const MaxFile = 16 << 20
+
+// MaxJSON caps a JSON request body, so exec stdin can be up to 32 MiB as
+// text (24 MiB as stdin_b64). Base64 on the way to the agent makes it 4/3
+// larger, which still fits in agentproto.MaxMessage.
+const MaxJSON = 32 << 20
 
 // Handler returns the API mux.
 func Handler(s Service, templates TemplateLister) http.Handler {
@@ -81,16 +90,23 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/sessions/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
-		var req service.ExecRequest
+		var req execRequest
 		if !readJSON(w, r, &req, false) {
 			return
 		}
-		res, err := s.Exec(r.Context(), r.PathValue("id"), req)
+		if len(req.StdinB64) > 0 {
+			if req.Stdin != "" {
+				writeErr(w, fmt.Errorf("%w: both stdin and stdin_b64", service.ErrBadRequest))
+				return
+			}
+			req.Stdin = string(req.StdinB64)
+		}
+		res, err := s.Exec(r.Context(), r.PathValue("id"), req.ExecRequest)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, res)
+		writeJSON(w, http.StatusOK, newExecResponse(res))
 	})
 	mux.HandleFunc("PUT /v1/sessions/{id}/files", func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Query().Get("path")
@@ -129,13 +145,49 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 		if !readJSON(w, r, &req, false) {
 			return
 		}
+		if !vm.ValidName(req.Template) {
+			writeErr(w, fmt.Errorf("%w: template name %q: want 1-48 of a-z, 0-9 and -", service.ErrBadRequest, req.Template))
+			return
+		}
 		if err := s.Snapshot(r.Context(), r.PathValue("id"), req.Template); err != nil {
 			writeErr(w, err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]string{"template": req.Template})
 	})
-	return localOnly(mux)
+	// A web page can send a cross-site POST without a CORS preflight (a
+	// text/plain or form body), and the Host check passes it when the page
+	// targets 127.0.0.1 directly. CrossOriginProtection rejects it by
+	// Sec-Fetch-Site or Origin; curl and the Go client send neither header.
+	return localOnly(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// execRequest is service.ExecRequest on the wire. A JSON string carries
+// only UTF-8 text, so stdin that is not UTF-8 goes in stdin_b64 (base64)
+// instead of stdin.
+type execRequest struct {
+	service.ExecRequest
+	StdinB64 []byte `json:"stdin_b64"`
+}
+
+// execResponse is service.ExecResult on the wire. encoding/json replaces
+// bytes that are not UTF-8 with U+FFFD, so for a stream that has any, the
+// exact bytes also go in stdout_b64 or stderr_b64 (base64).
+type execResponse struct {
+	*service.ExecResult
+	StdoutB64 []byte `json:"stdout_b64,omitempty"`
+	StderrB64 []byte `json:"stderr_b64,omitempty"`
+}
+
+func newExecResponse(r *service.ExecResult) execResponse {
+	out := execResponse{ExecResult: r}
+	if !utf8.ValidString(r.Stdout) {
+		out.StdoutB64 = []byte(r.Stdout)
+	}
+	if !utf8.ValidString(r.Stderr) {
+		out.StderrB64 = []byte(r.Stderr)
+	}
+	return out
 }
 
 // localOnly rejects requests whose Host is not a loopback name, so a web
@@ -157,9 +209,14 @@ func localOnly(h http.Handler) http.Handler {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxFile))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxJSON))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil && !(allowEmpty && errors.Is(err, io.EOF)) {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, fmt.Sprintf("request body larger than %d bytes", tooBig.Limit), http.StatusRequestEntityTooLarge)
+			return false
+		}
 		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
@@ -180,7 +237,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, service.ErrBadRequest), errors.As(err, &re):
 		code = http.StatusBadRequest
-	case errors.Is(err, service.ErrTooMany), errors.Is(err, service.ErrShuttingDown):
+	case errors.Is(err, service.ErrTooMany), errors.Is(err, service.ErrShuttingDown),
+		errors.Is(err, vm.ErrNoSlots), errors.Is(err, pool.ErrClosed):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout
@@ -191,19 +249,36 @@ func writeErr(w http.ResponseWriter, err error) {
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }
 
-// Serve runs h on l until ctx ends.
-func Serve(ctx context.Context, l net.Listener, h http.Handler) error {
+// Serve runs h on every listener until ctx ends or one listener fails.
+// Then it stops accepting on all of them and waits up to 10 s for
+// in-flight requests before it returns, so the caller can tear down what
+// those requests use once Serve returns.
+func Serve(ctx context.Context, h http.Handler, ls ...net.Listener) error {
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
-	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
-		return err
+	errc := make(chan error, len(ls))
+	for _, l := range ls {
+		go func() { errc <- srv.Serve(l) }()
 	}
-	return nil
+	var errs []error
+	running := len(ls)
+	select {
+	case <-ctx.Done():
+	case err := <-errc: // a listener failed
+		errs = append(errs, err)
+		running--
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		errs = append(errs, fmt.Errorf("api: shutdown: %w", err))
+	}
+	// Shutdown has closed the listeners, so the other Serve calls return.
+	for ; running > 0; running-- {
+		if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // CheckLoopback rejects TCP listen addresses that are not loopback.

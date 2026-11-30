@@ -1,5 +1,8 @@
 # Lima VM for warmpool: Ubuntu 24.04 arm64 with nested virtualization so
 # /dev/kvm exists inside the guest (needs M3+ and macOS 15+).
+# Lima reads this file only at `limactl create`. To apply a change to an
+# existing instance: limactl stop warmpool; limactl edit warmpool (paste the
+# change); limactl start warmpool.
 vmType: vz
 nestedVirtualization: true
 cpus: 4
@@ -12,12 +15,12 @@ mounts:
   - location: "/Volumes/workplace/warmpool"
     writable: true
 portForwards:
-  # Only forward warmpool's own port range; ignore everything else.
-  - guestIP: 127.0.0.1
-    guestPortRange: [18150, 18159]
-    hostIP: 127.0.0.1
+  # Forward nothing to the Mac. warmpoold's optional TCP listener has no
+  # authentication (DECISIONS.md), so it stays inside this VM. `proto: any`
+  # covers UDP too, which Lima's built-in fallback rule would forward.
   - guestIPMustBeZero: false
     guestPortRange: [1, 65535]
+    proto: any
     ignore: true
 containerd:
   system: false

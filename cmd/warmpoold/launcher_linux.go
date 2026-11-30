@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/dbabi/warmpool/internal/service"
 	"github.com/dbabi/warmpool/internal/vm"
@@ -48,6 +49,12 @@ func (m machine) Info() service.MachineInfo {
 }
 
 func (l launcher) Restore(ctx context.Context, template string, paused bool) (service.Machine, error) {
+	// A missing template is left to vm.Restore to report.
+	if t, err := l.m.LoadTemplate(template); err == nil {
+		if err := sameSize(t, l.m.Config()); err != nil {
+			return nil, fmt.Errorf("%w: %w", service.ErrBadRequest, err)
+		}
+	}
 	mc, err := l.m.Restore(ctx, template, vm.RestoreOptions{Backend: l.backend, Resume: !paused, Prefetch: l.prefetch})
 	if err != nil {
 		return nil, err
@@ -66,4 +73,16 @@ func (l launcher) Boot(ctx context.Context) (service.Machine, error) {
 func (l launcher) HasTemplate(name string) bool {
 	_, err := l.m.LoadTemplate(name)
 	return err == nil
+}
+
+// sameSize refuses a template whose guest is not the size this daemon runs
+// (-mem, -vcpus). The jailer sizes every microVM's memory.max from -mem, so
+// a larger snapshot is OOM-killed once its guest uses the difference, and a
+// snapshot of any restored VM records the daemon's size, not the guest's.
+func sameSize(t *vm.Template, cfg vm.Config) error {
+	if t.MemMiB == cfg.MemMiB && t.VCPUs == cfg.VCPUs {
+		return nil
+	}
+	return fmt.Errorf("template %s was built with -mem %d -vcpus %d, but warmpoold runs -mem %d -vcpus %d",
+		t.Name, t.MemMiB, t.VCPUs, cfg.MemMiB, cfg.VCPUs)
 }
