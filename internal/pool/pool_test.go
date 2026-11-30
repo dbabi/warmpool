@@ -338,3 +338,154 @@ func TestEmptyingHitRefillsWhileMissing(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// One fake factory serves both pools, so its peak counts Creates in flight
+// across them.
+func TestSharedCapAcrossPools(t *testing.T) {
+	f := newFake()
+	f.delay = 20 * time.Millisecond
+	sh := NewShared(2, 0)
+	a := New[int](f, Config{Target: 4, Shared: sh})
+	b := New[int](f, Config{Target: 4, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	if err := a.WaitReady(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitReady(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if pk := f.peak.Load(); pk != 2 {
+		t.Fatalf("peak Creates in flight across two pools: %d, want the shared cap of 2", pk)
+	}
+}
+
+func TestSharedHoldAcrossPools(t *testing.T) {
+	f := newFake()
+	sh := NewShared(2, 400*time.Millisecond)
+	a := New[int](f, Config{Target: 2, Shared: sh})
+	b := New[int](f, Config{Target: 2, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	_ = a.WaitReady(context.Background(), 2)
+	_ = b.WaitReady(context.Background(), 2)
+	start := time.Now()
+	// A hit in a arms the hold for both; a hit in b inside it neither
+	// refills b nor extends the hold.
+	ia, hit, _ := a.TryGet()
+	if !hit {
+		t.Fatal("want a hit in a")
+	}
+	f.Destroy(ia)
+	time.Sleep(100 * time.Millisecond)
+	ib, hit, _ := b.TryGet()
+	if !hit {
+		t.Fatal("want a hit in b")
+	}
+	f.Destroy(ib)
+	time.Sleep(50 * time.Millisecond)
+	if sa, sb := a.Stats(), b.Stats(); sa.Created != 2 || sb.Created != 2 || sa.Inflight+sb.Inflight != 0 {
+		t.Fatalf("a refill started inside the shared hold: a %+v, b %+v", sa, sb)
+	}
+	waitFor(t, "both refilled after the hold", func() bool { return a.Stats().Ready == 2 && b.Stats().Ready == 2 })
+	if d := time.Since(start); d > 550*time.Millisecond {
+		t.Fatalf("the hold was extended: full after %v", d)
+	}
+}
+
+func TestSharedHoldSkipsAPoolThatMissed(t *testing.T) {
+	fa, fb := newFake(), newFake()
+	sh := NewShared(2, time.Hour)
+	a := New[int](fa, Config{Target: 2, Shared: sh})
+	b := New[int](fb, Config{Target: 1, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	_ = a.WaitReady(context.Background(), 2)
+	_ = b.WaitReady(context.Background(), 1)
+	ia, _, _ := a.TryGet() // arms the hour-long hold
+	fa.Destroy(ia)
+	ib, hit, _ := b.TryGet() // empties b: b refills at once
+	if !hit {
+		t.Fatal("want a hit in b")
+	}
+	fb.Destroy(ib)
+	waitFor(t, "b refilled past the hold", func() bool { return b.Stats().Ready == 1 })
+	// Block b's next refill, so the Get after the next hit is a miss.
+	fb.block = make(chan struct{}) // set before the hit; b's lock orders it
+	ib, _, _ = b.TryGet()
+	fb.Destroy(ib)
+	waitFor(t, "b's refill in flight", func() bool { return b.Stats().Inflight == 1 })
+	if _, ok, _ := b.TryGet(); ok {
+		t.Fatal("want a miss in b")
+	}
+	close(fb.block)
+	waitFor(t, "b refilled after its miss", func() bool { return b.Stats().Ready == 1 })
+	time.Sleep(20 * time.Millisecond)
+	if st := a.Stats(); st.Ready != 1 || st.Inflight != 0 {
+		t.Fatalf("a refilled inside the hold: %+v", st)
+	}
+}
+
+func TestSetTarget(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 3})
+	defer p.Close()
+	if err := p.WaitReady(context.Background(), 3); err != nil {
+		t.Fatal(err)
+	}
+	// Lowering destroys the oldest ready items over the new target.
+	p.SetTarget(1)
+	if st := p.Stats(); st.Target != 1 || st.Ready != 1 || f.destroyed != 2 {
+		t.Fatalf("after lowering to 1: %+v, destroyed %d", st, f.destroyed)
+	}
+	if it, ok, _ := p.TryGet(); !ok || it != 3 {
+		t.Fatalf("kept item %d (want the newest, 3)", it)
+	} else {
+		f.Destroy(it)
+	}
+	// Raising refills.
+	p.SetTarget(4)
+	waitFor(t, "refill to 4", func() bool { return p.Stats().Ready == 4 })
+	// 0 empties the pool and keeps it empty.
+	p.SetTarget(0)
+	time.Sleep(20 * time.Millisecond)
+	if st := p.Stats(); st.Ready != 0 || st.Inflight != 0 {
+		t.Fatalf("target 0: %+v", st)
+	}
+	if n := f.liveCount(); n != 0 {
+		t.Fatalf("%d items live at target 0", n)
+	}
+}
+
+func TestSetTargetDropsACreateThatLandsOver(t *testing.T) {
+	f := newFake()
+	f.block = make(chan struct{})
+	p := New[int](f, Config{Target: 1})
+	defer p.Close()
+	waitFor(t, "a create in flight", func() bool { return p.Stats().Inflight == 1 })
+	p.SetTarget(0)
+	close(f.block)
+	waitFor(t, "the create to land", func() bool { return p.Stats().Inflight == 0 })
+	if st := p.Stats(); st.Ready != 0 || f.liveCount() != 0 {
+		t.Fatalf("a create that landed over the target was kept: %+v, live %d", st, f.liveCount())
+	}
+}
+
+func TestOldest(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 2})
+	defer p.Close()
+	if d := p.Oldest(); d != 0 && p.Stats().Ready == 0 {
+		t.Fatalf("empty pool: oldest %v", d)
+	}
+	_ = p.WaitReady(context.Background(), 2)
+	time.Sleep(30 * time.Millisecond)
+	if d := p.Oldest(); d < 30*time.Millisecond {
+		t.Fatalf("oldest %v, want at least 30 ms", d)
+	}
+	it, _, _ := p.TryGet()
+	f.Destroy(it)
+	if d := p.Oldest(); d < 30*time.Millisecond || d > time.Second {
+		t.Fatalf("after a claim the second item is oldest: %v", d)
+	}
+}

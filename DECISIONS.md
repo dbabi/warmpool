@@ -439,3 +439,86 @@ Leaving the thread locked so that Go would end it (the design's first text) fail
 main thread: Go parks the main thread instead of ending it, and a main thread parked in a
 session's netns keeps that netns alive. That showed up in 1 of 5 `-race` runs of the
 root-only test.
+
+**Each template can have its own warm pool (#8, step 1).** `-pools name=n,name=n` gives
+other templates a warm pool each. `-pool` stays the size of `-template`'s pool, so with no
+`-pools` warmpoold runs exactly as before. An auto-mode create claims from its own
+template's pool; a template with no pool restores on demand, as before. A `-pools`
+template must exist at startup, because only a client snapshot makes one: warmpoold does
+not build it. The same startup checks apply to it as to `-template`: its size must match
+`-mem`, warmpoold warns when it was saved from a session, and with `-prefetch` its working
+set is recorded before its pool fills. `GET /v1/stats` keeps `pool` as the default
+template's pool, which the client and the scripts read, and adds `pools` with every
+template's. `warmpool isolation` counts the VMs of every pool, or its teardown check would
+fail once a second pool holds VMs. This step keeps fixed targets, one refill hold and
+concurrency cap per pool, and a VM cap that adds up every pool. A shared refill cap and
+hold, demand-driven targets and one VM budget are the next steps of #8.
+
+**Pools share one refill cap and one hold (#8, step 2).** With `-pools`, `-pool-concurrency`
+caps restores in flight across all pools, and `-refill-delay` holds every pool's refills
+after a hit in any of them. So one template's refill does not run beside a VM just claimed
+from another: a refill with `-prewarm` runs guest code for about 0.5 s. A pool that missed,
+or whose hit emptied it, still refills at once, past the hold, until it is full again; the
+one pool had that rule before. With no `-pools`, the one pool keeps its own cap and hold,
+on the same code path as before. A freed slot wakes every pool, and the first to run takes
+it. No pool has priority yet; the demand-driven targets of step 3 decide how much each pool
+asks for.
+
+**Pool targets can follow demand (`-pool-auto`, #8, step 3).** With `-pool-auto`, a template
+gets a pool on its first auto-mode create, and every pool's target moves within bounds:
+- A miss raises that template's target by one, up to `-pool-max` (default 4). So a burst of
+  n creates on a template with no pool asks for min(n, 4) VMs, and steady claims that hit
+  change nothing.
+- A pool VM unclaimed for `-pool-idle` (default 60 s) lowers its pool's target by one, and
+  that VM is destroyed.
+- A template with no create for `-pool-forget` (default 10 min) falls to its floor.
+- Floors are `-pool` for `-template` and the `-pools` targets; every other template's floor
+  is 0. A template's ceiling is the larger of its floor and `-pool-max`.
+- `-pool-total` caps all pools' targets together (default `-pool` plus `-pools` plus
+  `-pool-max`), and the VM cap counts it, so pools cannot take the slots sessions need. A
+  miss that would pass it raises nothing.
+
+A new pool stays at target 0 until its template is prepared: with `-prefetch`, warmpoold
+records a missing working set first, as at startup, and a create restores on demand
+meanwhile. A failed preparation is retried at the next miss after a minute. The sizer
+checks every quarter of the shorter of `-pool-idle` and `-pool-forget`. It decides under
+the pools' lock and destroys VMs outside it, so a create never waits for a teardown.
+Without `-pool-auto` nothing here runs, and the targets stay fixed. Taking another
+template's idle pool VM when no slot is free, and queueing creates, are step 4.
+
+**One VM budget, eviction, and admission in arrival order (#8, step 4).** `-max-vms` is one
+budget for sessions and every pool. A session's VM, a pool VM (ready or being made) and a
+create's restore each hold one unit. The default is `-max-sessions`, plus every pool's
+target (or `-pool-total`), plus `-pool-concurrency`. So with none of the new flags no
+create or refill ever waits for a unit, as before. warmpoold's microVM cap is one more
+than the budget, because a working-set recording runs outside it.
+- A create that finds no free unit first takes the oldest idle pool VM of another template.
+  With `-pool-auto`, that pool's target also drops by one. A pool hit brings its own unit.
+- A refill takes a unit only when one is free and no create is waiting, so creates come
+  first. A refill that cannot get one returns `pool.ErrDefer`: the pool tries again in
+  50 ms, without counting a failure or backing off further.
+- Session places (`-max-sessions`) and units are each handed out first come, first served.
+  With `-admit-wait`, a create waits up to that long in total for both, then gets
+  `ErrTooMany`. With the default 0 it is refused at once, as before.
+- Every full 503 (`ErrTooMany`, `vm.ErrNoSlots`) carries `Retry-After: 1`.
+
+**Several hosts (#8, step 6; the code is #42).** A separate `warmpool-scheduler` process
+places sessions on several warmpoold hosts. It serves the same session API, so a client
+that talks to one warmpoold can talk to the scheduler instead.
+- **Reaching warmpoold.** warmpoold's API stays local-only by default (DECISIONS.md, "API on
+  a Unix socket"). For the scheduler, warmpoold can also serve the API over TLS 1.3 on a
+  private address that must be given explicitly (`-listen-tls`; never `0.0.0.0`, `::` or
+  a default). That listener accepts only client certificates signed by the CA given with
+  `-tls-client-ca`.
+- **Authentication.** Mutual TLS, a standard mechanism rather than one of our own: a client
+  without a certificate from that CA never reaches the HTTP handler. The scheduler's
+  certificate is root-equivalent on every host, as the Unix socket is on one, so the CA
+  signs nothing else.
+- **Placement.** For a create of template T, among the hosts that have T and answer:
+  first a host whose pool for T has a ready VM, so it is a warm hit; else the host with the
+  most free VM units of the step 4 budget; ties go to the host chosen least recently. The
+  scheduler polls each host's `/v1/stats` every second. A host that fails 3 polls in a row
+  is down until it answers again. Session ids carry their host, so later calls route
+  without a table.
+- **Not in this design.** A snapshot stays on its host, and templates are not copied
+  between hosts. The scheduler is one process; running it highly available is later work.

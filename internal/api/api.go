@@ -34,6 +34,7 @@ type Service interface {
 	Snapshot(ctx context.Context, id, template string) error
 	Destroy(id string) error
 	PoolStats() pool.Stats
+	PoolsStats() map[string]pool.Stats
 }
 
 // TemplateLister lists templates for GET /v1/templates.
@@ -56,7 +57,8 @@ func Handler(s Service, templates TemplateLister, hosts ...string) http.Handler 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "sessions": len(s.List())})
+		// "pool" is the default template's, as before; "pools" has every template's.
+		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "sessions": len(s.List())})
 	})
 	mux.HandleFunc("GET /v1/templates", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, templates())
@@ -387,8 +389,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, service.ErrBadRequest), errors.As(err, &re):
 		code = http.StatusBadRequest
-	case errors.Is(err, service.ErrTooMany), errors.Is(err, service.ErrShuttingDown),
-		errors.Is(err, vm.ErrNoSlots), errors.Is(err, pool.ErrClosed):
+	case errors.Is(err, service.ErrTooMany), errors.Is(err, vm.ErrNoSlots):
+		// Full: a session or a VM may free up soon.
+		code = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "1")
+	case errors.Is(err, service.ErrShuttingDown), errors.Is(err, pool.ErrClosed):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout

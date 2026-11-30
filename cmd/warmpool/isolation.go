@@ -370,8 +370,14 @@ func leakCheck(c *client.Client, sessions []*service.Session, stateDir string) (
 			left++
 		}
 	}
-	// Only the warm pool's VMs (ready + in flight) may remain.
+	// Only the warm pools' VMs (ready + in flight) may remain.
 	pooled := st.Pool.Ready + st.Pool.Inflight
+	if st.Pools != nil {
+		pooled = 0
+		for _, p := range st.Pools {
+			pooled += p.Ready + p.Inflight
+		}
+	}
 	ok := left == 0 && st.Sessions == 0 && len(jails) <= pooled && len(cgs) <= pooled && len(nsList) <= pooled
 	return ok, fmt.Sprintf("destroyed sessions leave %d jails/cgroups/netns/processes; daemon reports %d sessions; remaining jails=%d cgroups=%d netns=%d, pool holds %d",
 		left, st.Sessions, len(jails), len(cgs), len(nsList), pooled)

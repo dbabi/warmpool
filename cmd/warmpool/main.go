@@ -24,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: warmpool bench|isolation|summarize|memprobe [flags]")
+		fmt.Fprintln(os.Stderr, "usage: warmpool bench|burst|isolation|summarize|memprobe [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -37,6 +37,8 @@ func main() {
 		err = summarize(os.Args[2:])
 	case "memprobe":
 		err = memprobe(os.Args[2:])
+	case "burst":
+		err = burst(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
