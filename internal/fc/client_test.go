@@ -62,6 +62,7 @@ func TestClientRequests(t *testing.T) {
 		func() error { return c.PutDrive(ctx, Drive{DriveID: "rootfs", PathOnHost: "/r", IsRootDevice: true}) },
 		func() error { return c.PutNetworkInterface(ctx, NetworkInterface{IfaceID: "eth0", HostDevName: "tap0"}) },
 		func() error { return c.PutVsock(ctx, Vsock{GuestCID: 3, UdsPath: "/v.sock"}) },
+		func() error { return c.PutEntropy(ctx) },
 		func() error { return c.Start(ctx) },
 		func() error { return c.Pause(ctx) },
 		func() error { return c.Resume(ctx) },
@@ -79,7 +80,7 @@ func TestClientRequests(t *testing.T) {
 	}
 	want := []struct{ m, p string }{
 		{"PUT", "/machine-config"}, {"PUT", "/boot-source"}, {"PUT", "/drives/rootfs"},
-		{"PUT", "/network-interfaces/eth0"}, {"PUT", "/vsock"}, {"PUT", "/actions"},
+		{"PUT", "/network-interfaces/eth0"}, {"PUT", "/vsock"}, {"PUT", "/entropy"}, {"PUT", "/actions"},
 		{"PATCH", "/vm"}, {"PATCH", "/vm"}, {"PUT", "/snapshot/create"}, {"PUT", "/snapshot/load"},
 	}
 	if len(*calls) != len(want) {
@@ -90,10 +91,10 @@ func TestClientRequests(t *testing.T) {
 			t.Fatalf("call %d: %+v want %v", i, (*calls)[i], w)
 		}
 	}
-	if (*calls)[5].Body["action_type"] != "InstanceStart" || (*calls)[6].Body["state"] != "Paused" {
+	if (*calls)[6].Body["action_type"] != "InstanceStart" || (*calls)[7].Body["state"] != "Paused" {
 		t.Fatalf("bodies: %+v", *calls)
 	}
-	mb := (*calls)[9].Body["mem_backend"].(map[string]any)
+	mb := (*calls)[10].Body["mem_backend"].(map[string]any)
 	if mb["backend_type"] != "Uffd" || mb["backend_path"] != "/u" {
 		t.Fatalf("mem_backend: %+v", mb)
 	}

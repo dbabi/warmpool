@@ -1,0 +1,233 @@
+// Package pool keeps a target number of ready, single-use items (warm
+// microVMs) and refills in the background as they are claimed.
+package pool
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Factory makes and destroys items.
+type Factory[T any] interface {
+	Create(ctx context.Context) (T, error)
+	Destroy(item T)
+}
+
+// Config tunes a Pool.
+type Config struct {
+	Target      int           // ready items to keep
+	Concurrency int           // parallel Creates during refill (default 1)
+	MinBackoff  time.Duration // after a failed Create (default 50ms)
+	MaxBackoff  time.Duration // cap on the doubling backoff (default 5s)
+}
+
+// Stats is a snapshot of pool counters.
+type Stats struct {
+	Target   int    `json:"target"`
+	Ready    int    `json:"ready"`
+	Inflight int    `json:"inflight"`
+	Hits     uint64 `json:"hits"`
+	Misses   uint64 `json:"misses"`
+	Created  uint64 `json:"created"`
+	Failed   uint64 `json:"failed"`
+}
+
+// ErrClosed is returned by Get after Close.
+var ErrClosed = errors.New("pool: closed")
+
+// Pool is safe for concurrent use.
+type Pool[T any] struct {
+	f   Factory[T]
+	cfg Config
+
+	mu       sync.Mutex
+	ready    []T
+	inflight int
+	closed   bool
+	backoff  time.Duration
+	retryAt  time.Time
+	stats    Stats
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wake   chan struct{}
+	wg     sync.WaitGroup
+}
+
+// New starts a pool and begins filling it.
+func New[T any](f Factory[T], cfg Config) *Pool[T] {
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = 1
+	}
+	if cfg.MinBackoff <= 0 {
+		cfg.MinBackoff = 50 * time.Millisecond
+	}
+	if cfg.MaxBackoff < cfg.MinBackoff {
+		cfg.MaxBackoff = 5 * time.Second
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &Pool[T]{f: f, cfg: cfg, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
+	p.stats.Target = cfg.Target
+	p.wg.Add(1)
+	go p.loop()
+	p.kick()
+	return p
+}
+
+func (p *Pool[T]) kick() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Get returns a ready item if one exists (hit), or creates one on the
+// caller's context (miss). Either way it triggers a refill.
+func (p *Pool[T]) Get(ctx context.Context) (item T, hit bool, err error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return item, false, ErrClosed
+	}
+	if n := len(p.ready); n > 0 {
+		// FIFO: oldest first, so no item sits in the pool forever.
+		item = p.ready[0]
+		var zero T
+		p.ready[0] = zero
+		p.ready = p.ready[1:]
+		p.stats.Hits++
+		p.mu.Unlock()
+		p.kick()
+		return item, true, nil
+	}
+	p.stats.Misses++
+	p.mu.Unlock()
+	p.kick()
+	item, err = p.f.Create(ctx)
+	return item, false, err
+}
+
+// Stats returns current counters.
+func (p *Pool[T]) Stats() Stats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.stats
+	s.Ready = len(p.ready)
+	s.Inflight = p.inflight
+	return s
+}
+
+// WaitReady blocks until the pool holds n ready items or ctx ends.
+func (p *Pool[T]) WaitReady(ctx context.Context, n int) error {
+	t := time.NewTicker(2 * time.Millisecond)
+	defer t.Stop()
+	for {
+		p.mu.Lock()
+		ok := len(p.ready) >= n
+		p.mu.Unlock()
+		if ok {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+func (p *Pool[T]) loop() {
+	defer p.wg.Done()
+	var timer *time.Timer
+	for {
+		var timerC <-chan time.Time
+		if wait := p.fill(); wait > 0 {
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
+		select {
+		case <-p.ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		case <-p.wake:
+		case <-timerC:
+		}
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+	}
+}
+
+// fill starts Creates until ready+inflight reaches the target or the
+// concurrency cap. It returns how long to wait if it is backing off.
+func (p *Pool[T]) fill() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0
+	}
+	if now := time.Now(); now.Before(p.retryAt) {
+		return p.retryAt.Sub(now)
+	}
+	for len(p.ready)+p.inflight < p.cfg.Target && p.inflight < p.cfg.Concurrency {
+		p.inflight++
+		p.wg.Add(1)
+		go p.create()
+	}
+	return 0
+}
+
+func (p *Pool[T]) create() {
+	defer p.wg.Done()
+	item, err := p.f.Create(p.ctx)
+	p.mu.Lock()
+	p.inflight--
+	if err != nil {
+		p.stats.Failed++
+		if p.backoff == 0 {
+			p.backoff = p.cfg.MinBackoff
+		} else if p.backoff *= 2; p.backoff > p.cfg.MaxBackoff {
+			p.backoff = p.cfg.MaxBackoff
+		}
+		p.retryAt = time.Now().Add(p.backoff)
+		p.mu.Unlock()
+		p.kick()
+		return
+	}
+	p.backoff = 0
+	p.stats.Created++
+	if p.closed {
+		p.mu.Unlock()
+		p.f.Destroy(item)
+		return
+	}
+	p.ready = append(p.ready, item)
+	p.mu.Unlock()
+	p.kick()
+}
+
+// Close stops refilling, waits for in-flight Creates and destroys every
+// ready item. Items already handed out are the caller's to destroy.
+func (p *Pool[T]) Close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	p.mu.Unlock()
+	p.cancel()
+	p.wg.Wait()
+	p.mu.Lock()
+	items := p.ready
+	p.ready = nil
+	p.mu.Unlock()
+	for _, it := range items {
+		p.f.Destroy(it)
+	}
+}

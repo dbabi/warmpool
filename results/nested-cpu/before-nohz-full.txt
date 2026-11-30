@@ -1,0 +1,12 @@
+Creating regular file /tmp/warmpool-probe.ko5oLf/rootfs.ext4
+host_loop_s=0.228878
+PROBE guest_loop_s=0.27 boot_to_init_s=0.93
+cmdline: BOOT_IMAGE=/vmlinuz-6.8.0-147-generic root=LABEL=cloudimg-rootfs ro console=tty1 console=ttyAMA0
+Creating regular file /tmp/warmpool-probe.KMA4vd/rootfs.ext4
+host_loop_s=0.202998
+PROBE guest_loop_s=0.32 boot_to_init_s=0.96
+cmdline: BOOT_IMAGE=/vmlinuz-6.8.0-147-generic root=LABEL=cloudimg-rootfs ro console=tty1 console=ttyAMA0
+Creating regular file /tmp/warmpool-probe.L0ssY0/rootfs.ext4
+host_loop_s=0.215555
+PROBE guest_loop_s=0.34 boot_to_init_s=1.11
+cmdline: BOOT_IMAGE=/vmlinuz-6.8.0-147-generic root=LABEL=cloudimg-rootfs ro console=tty1 console=ttyAMA0

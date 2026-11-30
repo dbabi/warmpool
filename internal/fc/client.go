@@ -158,6 +158,12 @@ func (c *Client) PutVsock(ctx context.Context, v Vsock) error {
 	return c.do(ctx, http.MethodPut, "/vsock", v)
 }
 
+// PutEntropy attaches a virtio-rng device, so the guest CRNG seeds at boot
+// instead of blocking getrandom while it gathers jitter entropy.
+func (c *Client) PutEntropy(ctx context.Context) error {
+	return c.do(ctx, http.MethodPut, "/entropy", map[string]any{})
+}
+
 // Start boots a configured microVM.
 func (c *Client) Start(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "/actions", map[string]string{"action_type": "InstanceStart"})

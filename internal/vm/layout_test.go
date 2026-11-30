@@ -1,0 +1,66 @@
+package vm
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSlots(t *testing.T) {
+	s := NewSlots(3)
+	a, _ := s.Acquire()
+	b, _ := s.Acquire()
+	c, _ := s.Acquire()
+	if a != 0 || b != 1 || c != 2 {
+		t.Fatalf("%d %d %d", a, b, c)
+	}
+	if _, err := s.Acquire(); err != ErrNoSlots {
+		t.Fatalf("want ErrNoSlots, got %v", err)
+	}
+	s.Release(b)
+	if got, _ := s.Acquire(); got != 1 {
+		t.Fatalf("reacquire %d", got)
+	}
+	if s.InUse() != 3 {
+		t.Fatal(s.InUse())
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("double release did not panic")
+		}
+	}()
+	s.Release(a)
+	s.Release(a)
+}
+
+func TestValidName(t *testing.T) {
+	for _, ok := range []string{"base", "a1-b2", strings.Repeat("a", 48)} {
+		if !ValidName(ok) {
+			t.Errorf("%q rejected", ok)
+		}
+	}
+	for _, bad := range []string{"", "../x", "A", "a_b", "a/b", strings.Repeat("a", 49), "a b"} {
+		if ValidName(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if id := newID(); !ValidName(id) || len(id) != 12 {
+		t.Errorf("newID %q", id)
+	}
+}
+
+func TestLayout(t *testing.T) {
+	c := Config{Firecracker: "/opt/fc/firecracker", StateDir: "/srv/wp"}
+	c.Defaults()
+	if got := c.chroot("abc"); got != "/srv/wp/jail/firecracker/abc/root" {
+		t.Fatal(got)
+	}
+	if got := c.hostPath("abc", jailVsock); got != "/srv/wp/jail/firecracker/abc/root/v.sock" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(c.bootArgs(), "ip=172.16.0.2::172.16.0.1:") || !strings.Contains(c.bootArgs(), "init=/sbin/warmpool-agent") {
+		t.Fatal(c.bootArgs())
+	}
+	if c.MemMiB != 256 || c.UIDBase != 30000 {
+		t.Fatalf("%+v", c)
+	}
+}

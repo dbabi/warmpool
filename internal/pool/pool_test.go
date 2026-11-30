@@ -1,0 +1,235 @@
+package pool
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeFactory struct {
+	mu        sync.Mutex
+	next      int
+	live      map[int]bool
+	destroyed int
+	cur, peak atomic.Int32
+	delay     time.Duration
+	failFirst atomic.Int32 // fail this many Creates
+	failTimes []time.Time
+	block     chan struct{} // if set, Create waits on it or ctx
+}
+
+func newFake() *fakeFactory { return &fakeFactory{live: map[int]bool{}} }
+
+func (f *fakeFactory) Create(ctx context.Context) (int, error) {
+	n := f.cur.Add(1)
+	defer f.cur.Add(-1)
+	for {
+		p := f.peak.Load()
+		if n <= p || f.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	time.Sleep(f.delay)
+	if f.failFirst.Add(-1) >= 0 {
+		f.mu.Lock()
+		f.failTimes = append(f.failTimes, time.Now())
+		f.mu.Unlock()
+		return 0, errors.New("boom")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	f.live[f.next] = true
+	return f.next, nil
+}
+
+func (f *fakeFactory) Destroy(i int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.live[i] {
+		panic("double destroy or unknown item")
+	}
+	delete(f.live, i)
+	f.destroyed++
+}
+
+func (f *fakeFactory) liveCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.live)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestFillsToTarget(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 4, Concurrency: 2})
+	defer p.Close()
+	if err := p.WaitReady(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if s := p.Stats(); s.Ready != 4 || s.Created != 4 || s.Inflight != 0 {
+		t.Fatalf("overfilled: %+v", s)
+	}
+}
+
+func TestHitThenRefill(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 2})
+	defer p.Close()
+	_ = p.WaitReady(context.Background(), 2)
+	a, hit, err := p.Get(context.Background())
+	if err != nil || !hit || a != 1 {
+		t.Fatalf("got %d %v %v (want oldest item 1, hit)", a, hit, err)
+	}
+	waitFor(t, "refill", func() bool { return p.Stats().Ready == 2 })
+	if s := p.Stats(); s.Hits != 1 || s.Created != 3 {
+		t.Fatalf("%+v", s)
+	}
+	f.Destroy(a)
+}
+
+func TestMissCreatesOnDemand(t *testing.T) {
+	f := newFake()
+	f.delay = 30 * time.Millisecond
+	p := New[int](f, Config{Target: 1})
+	defer p.Close()
+	// Claim before the first fill lands.
+	it, hit, err := p.Get(context.Background())
+	if err != nil || hit {
+		t.Fatalf("want miss, got %v %v", hit, err)
+	}
+	if s := p.Stats(); s.Misses != 1 {
+		t.Fatalf("%+v", s)
+	}
+	f.Destroy(it)
+}
+
+func TestMissUsesCallerContext(t *testing.T) {
+	f := newFake()
+	f.block = make(chan struct{})
+	p := New[int](f, Config{Target: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, err := p.Get(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want deadline, got %v", err)
+	}
+	p.Close() // cancels the blocked refill Create
+}
+
+func TestConcurrencyCap(t *testing.T) {
+	f := newFake()
+	f.delay = 10 * time.Millisecond
+	p := New[int](f, Config{Target: 10, Concurrency: 3})
+	defer p.Close()
+	_ = p.WaitReady(context.Background(), 10)
+	if pk := f.peak.Load(); pk > 3 || pk < 2 {
+		t.Fatalf("peak concurrent creates %d, want <=3 (and parallel)", pk)
+	}
+}
+
+func TestBackoffOnFailure(t *testing.T) {
+	f := newFake()
+	f.failFirst.Store(3)
+	p := New[int](f, Config{Target: 1, MinBackoff: 20 * time.Millisecond, MaxBackoff: time.Second})
+	defer p.Close()
+	if err := p.WaitReady(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	s := p.Stats()
+	if s.Failed != 3 || s.Created != 1 {
+		t.Fatalf("%+v", s)
+	}
+	f.mu.Lock()
+	ft := f.failTimes
+	f.mu.Unlock()
+	// Gaps double: >=20ms then >=40ms.
+	if g1, g2 := ft[1].Sub(ft[0]), ft[2].Sub(ft[1]); g1 < 18*time.Millisecond || g2 < 38*time.Millisecond {
+		t.Fatalf("backoff gaps %v %v", g1, g2)
+	}
+}
+
+func TestCloseDestroysReadyAndInflight(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 3})
+	_ = p.WaitReady(context.Background(), 3)
+	held, _, _ := p.Get(context.Background())
+	f.delay = 20 * time.Millisecond // refill in flight during Close
+	p.Close()
+	p.Close()
+	if n := f.liveCount(); n != 1 {
+		t.Fatalf("live after close %d, want only the held item", n)
+	}
+	f.Destroy(held)
+	if _, _, err := p.Get(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Get after Close: %v", err)
+	}
+}
+
+func TestConcurrentGetNoLeaks(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 4, Concurrency: 4})
+	var wg sync.WaitGroup
+	seen := sync.Map{}
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				it, _, err := p.Get(context.Background())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if _, dup := seen.LoadOrStore(it, true); dup {
+					t.Errorf("item %d handed out twice", it)
+				}
+				f.Destroy(it)
+			}
+		}()
+	}
+	wg.Wait()
+	p.Close()
+	if n := f.liveCount(); n != 0 {
+		t.Fatalf("%d items leaked", n)
+	}
+	s := p.Stats()
+	if s.Hits+s.Misses != 400 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestZeroTargetIsPassThrough(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 0})
+	defer p.Close()
+	it, hit, err := p.Get(context.Background())
+	if err != nil || hit {
+		t.Fatal("want on-demand create")
+	}
+	f.Destroy(it)
+	time.Sleep(10 * time.Millisecond)
+	if s := p.Stats(); s.Created != 0 || s.Ready != 0 {
+		t.Fatalf("zero-target pool filled: %+v", s)
+	}
+}
