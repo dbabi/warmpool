@@ -177,8 +177,8 @@ type execRequest struct {
 // execResponse is service.ExecResult on the wire. encoding/json replaces
 // bytes that are not UTF-8 with U+FFFD, so a stream that has any goes in
 // stdout_b64 or stderr_b64 (base64, exact bytes) instead, with "" as its
-// text. So does a stream that is smaller as base64: JSON escapes a control
-// byte as 6 (\u0000), and 8 MiB of NULs would be 48 MiB of response.
+// text. So does a large stream that JSON text would blow up: JSON escapes
+// a control byte as 6 (\u0000), and 8 MiB of NULs would be 48 MiB.
 type execResponse struct {
 	*service.ExecResult
 	StdoutB64 []byte `json:"stdout_b64,omitempty"`
@@ -197,11 +197,20 @@ func newExecResponse(r *service.ExecResult) execResponse {
 	return out
 }
 
+// textMax is the largest UTF-8 stream that always goes as text. Escaping
+// ANSI colour, JSON or tab-separated output costs little, and clients that
+// read only stdout (jq -r .stdout) keep it.
+const textMax = 64 << 10
+
 // useB64 reports whether s must or should travel as base64: it is not
-// UTF-8, or as a JSON string (writeJSON's escaping) it is the larger.
+// UTF-8, or it is over textMax and as a JSON string (writeJSON's escaping)
+// it is over twice its base64.
 func useB64(s string) bool {
 	if !utf8.ValidString(s) {
 		return true
+	}
+	if len(s) <= textMax {
+		return false
 	}
 	n := 0
 	for _, c := range s {
@@ -214,7 +223,7 @@ func useB64(s string) bool {
 			n += utf8.RuneLen(c)
 		}
 	}
-	return n > base64.StdEncoding.EncodedLen(len(s))
+	return n > 2*base64.StdEncoding.EncodedLen(len(s))
 }
 
 // localOnly rejects requests whose Host is not a loopback name, so a web

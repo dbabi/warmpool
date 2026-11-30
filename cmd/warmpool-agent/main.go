@@ -48,6 +48,10 @@ func main() {
 }
 
 func setupPID1() {
+	// tmpfs pages stay until their files are deleted (there is no swap, and
+	// the OOM killer cannot free them), and without size= each tmpfs may
+	// fill half of RAM. Together these get a quarter; the agent's budget is
+	// half (DECISIONS.md, "Guest memory").
 	mounts := []struct {
 		src, dst, fstype string
 		flags            uintptr
@@ -57,9 +61,9 @@ func setupPID1() {
 		{"sysfs", "/sys", "sysfs", unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC, ""},
 		{"devtmpfs", "/dev", "devtmpfs", unix.MS_NOSUID, "mode=0755"},
 		{"devpts", "/dev/pts", "devpts", unix.MS_NOSUID | unix.MS_NOEXEC, "gid=5,mode=620,ptmxmode=666"},
-		{"tmpfs", "/dev/shm", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777"},
-		{"tmpfs", "/tmp", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777"},
-		{"tmpfs", "/run", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=0755"},
+		{"tmpfs", "/dev/shm", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777,size=4%"},
+		{"tmpfs", "/tmp", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=1777,size=20%"},
+		{"tmpfs", "/run", "tmpfs", unix.MS_NOSUID | unix.MS_NODEV, "mode=0755,size=1%"},
 	}
 	for _, m := range mounts {
 		_ = os.MkdirAll(m.dst, 0o755)

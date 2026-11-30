@@ -334,20 +334,23 @@ func (sess *Session) opContext(ctx context.Context, d time.Duration) (context.Co
 	return ctx, func() { stop(); cancel() }
 }
 
-// call sends req to the guest once a call slot is free. The wait ends with
-// ctx or Destroy; d bounds the call itself.
-func (sess *Session) call(ctx context.Context, d time.Duration, req *agentproto.Request) (*agentproto.Response, error) {
+// call sends req to the guest once a call slot is free, and returns how long
+// the guest call took (without the wait). The wait ends with ctx or
+// Destroy; d bounds the call itself.
+func (sess *Session) call(ctx context.Context, d time.Duration, req *agentproto.Request) (*agentproto.Response, time.Duration, error) {
 	select {
 	case sess.slots <- struct{}{}:
 		defer func() { <-sess.slots }()
 	case <-ctx.Done():
-		return nil, fmt.Errorf("session busy: %w", ctx.Err())
+		return nil, 0, fmt.Errorf("session busy: %w", ctx.Err())
 	case <-sess.ctx.Done():
-		return nil, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
 	ctx, cancel := sess.opContext(ctx, d)
 	defer cancel()
-	return sess.m.Call(ctx, req)
+	start := time.Now()
+	resp, err := sess.m.Call(ctx, req)
+	return resp, time.Since(start), err
 }
 
 // opTimeout bounds a file put or get (the guest could hold one open
@@ -447,15 +450,14 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 	}
 	var out *ExecResult
 	err := s.with(ctx, id, false, func(sess *Session) error {
-		start := time.Now()
 		// The guest enforces the timeout; the host deadline is a backstop.
-		resp, err := sess.call(ctx, timeout+5*time.Second, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv,
+		resp, dur, err := sess.call(ctx, timeout+5*time.Second, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv,
 			Env: r.Env, Dir: r.Dir, Stdin: []byte(r.Stdin), TimeoutMS: int(timeout / time.Millisecond)})
 		if err != nil {
 			return err
 		}
 		out = &ExecResult{ExitCode: resp.ExitCode, Stdout: string(resp.Stdout), Stderr: string(resp.Stderr),
-			TimedOut: resp.TimedOut, Truncated: resp.Truncated, Duration: time.Since(start)}
+			TimedOut: resp.TimedOut, Truncated: resp.Truncated, Duration: dur}
 		return nil
 	})
 	return out, err
@@ -464,7 +466,7 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 // PutFile writes a file in a session.
 func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
 	return s.with(ctx, id, false, func(sess *Session) error {
-		_, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
+		_, _, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
 		return err
 	})
 }
@@ -473,7 +475,7 @@ func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mod
 func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) {
 	var data []byte
 	err := s.with(ctx, id, false, func(sess *Session) error {
-		resp, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpGet, Path: path})
+		resp, _, err := sess.call(ctx, opTimeout, &agentproto.Request{Op: agentproto.OpGet, Path: path})
 		if err != nil {
 			return err
 		}

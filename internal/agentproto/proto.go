@@ -29,6 +29,12 @@ const MaxOutput = 8 << 20
 // the wire, which still fits in MaxMessage.
 const MaxFile = 16 << 20
 
+// MaxError caps the error text Call keeps from a reply; the rest is cut.
+// The agent's errors are short, but one can quote a request's argv[0] or
+// path, and a subverted agent can send 48 MiB of bytes that are not UTF-8,
+// which decode to 144 MiB of U+FFFD that the API would send back.
+const MaxError = 64 << 10
+
 // Op names a request type.
 type Op string
 
@@ -173,6 +179,10 @@ func Call(rw io.ReadWriter, req *Request) (*Response, error) {
 	}
 	if len(resp.Stdout) > MaxOutput || len(resp.Stderr) > MaxOutput || len(resp.Data) > MaxFile {
 		return nil, fmt.Errorf("recv %s: agentproto: reply over MaxOutput or MaxFile", req.Op)
+	}
+	if len(resp.Error) > MaxError {
+		// The concatenation copies, so the cut text does not pin the rest.
+		resp.Error = resp.Error[:MaxError] + " [truncated]"
 	}
 	if resp.Error != "" {
 		return &resp, &RemoteError{Op: req.Op, Msg: resp.Error}

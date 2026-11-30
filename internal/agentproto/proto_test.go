@@ -128,6 +128,28 @@ func TestCallRejectsOversizedReply(t *testing.T) {
 	}
 }
 
+func TestCallCutsLongError(t *testing.T) {
+	// A subverted agent's raw 0xFF bytes decode to three times as much
+	// U+FFFD. Call keeps MaxError bytes of the error.
+	c, s := net.Pipe()
+	defer c.Close()
+	go func() {
+		defer s.Close()
+		var req Request
+		if Read(s, &req) == nil {
+			_, _ = io.WriteString(s, `{"error":"`+strings.Repeat("\xff", 1<<20)+`","exit_code":0}`+"\n")
+		}
+	}()
+	_, err := Call(c, &Request{Op: OpGet})
+	var re *RemoteError
+	if !errors.As(err, &re) {
+		t.Fatalf("want a RemoteError, got %.100v", err)
+	}
+	if len(re.Msg) != MaxError+len(" [truncated]") || !strings.HasSuffix(re.Msg, " [truncated]") {
+		t.Fatalf("kept %d bytes of the error: %.100q", len(re.Msg), re.Msg)
+	}
+}
+
 func TestMaxFileFits(t *testing.T) {
 	// A full-size put request or get response, base64 and all, fits in one
 	// message.

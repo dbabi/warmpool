@@ -26,6 +26,7 @@ type fakeMachine struct {
 	callDelay time.Duration
 	timeoutMS int          // of the last exec
 	calls     atomic.Int32 // Calls in flight
+	started   atomic.Int32 // Calls ever started
 	snaps     atomic.Int32 // Snapshots in flight
 	overlaps  atomic.Int32 // times a Snapshot ran alongside another op
 }
@@ -63,6 +64,7 @@ func (m *fakeMachine) Init(context.Context) error {
 	return nil
 }
 func (m *fakeMachine) Call(ctx context.Context, r *agentproto.Request) (*agentproto.Response, error) {
+	m.started.Add(1)
 	if m.destroyed.Load() {
 		return nil, errors.New("call on destroyed machine")
 	}
@@ -362,6 +364,35 @@ func TestCallSlots(t *testing.T) {
 		if err := <-errc; !errors.Is(err, ErrNotFound) {
 			t.Fatalf("after Destroy: want ErrNotFound, got %v", err)
 		}
+	}
+	// The waiter gave up when Destroy began, instead of taking a slot that a
+	// cancelled call freed and starting a guest call.
+	if n := m.started.Load(); n != CallSlots {
+		t.Fatalf("%d guest calls started, want %d", n, CallSlots)
+	}
+}
+
+// An exec's duration_ns is its guest call's, without the wait for a slot.
+func TestExecDurationExcludesSlotWait(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	ctx := context.Background()
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range CallSlots {
+		sess.slots <- struct{}{} // calls in flight
+	}
+	start := time.Now() // so the exec takes at least the 200 ms below
+	go func() { time.Sleep(200 * time.Millisecond); <-sess.slots }()
+	res, err := s.Exec(ctx, sess.ID, ExecRequest{Argv: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); res.Duration >= waited/2 {
+		t.Fatalf("duration %v of an exec that took %v counts the wait for a slot", res.Duration, waited)
 	}
 }
 

@@ -311,20 +311,30 @@ func TestWriteErrCodes(t *testing.T) {
 }
 
 func TestUseB64(t *testing.T) {
-	// useB64 must match writeJSON's escaping: base64 exactly when it is
-	// the smaller of the two.
+	// UTF-8 up to textMax stays text, however escaping grows it: ANSI
+	// colour, compact JSON, seq output, TSV, even NULs.
 	for _, s := range []string{
-		"", "hello\n", "h\u00e9 \u2603", "\x1b[31mred\x1b[0m\n", "a && b <c>", "tab\tsep\r\n", `"q" \ `,
-		strings.Repeat("\x00", 8), strings.Repeat("\x00a", 4), strings.Repeat("\x01ab", 3), strings.Repeat("\"", 9),
-		strings.Repeat("\u2028", 4), "x\u2029y",
+		"", "hello world\n", "\x1b[31mFAIL\x1b[0m\n", `["a","b","c"]` + "\n", "1\n2\n3\n4\n5\n6\n7\n8\n9\n",
+		"a\tb\tc\n1\t2\t3\n", strings.Repeat("\x00", textMax),
 	} {
+		if useB64(s) {
+			t.Errorf("%.40q: UTF-8 up to textMax must go as text", s)
+		}
+	}
+	// Over textMax, base64 exactly when writeJSON's escaping makes the text
+	// over twice as large ("\x00aa" is exactly twice).
+	for _, p := range []string{
+		"hello\n", "h\u00e9 \u2603", "\x1b[31mred\x1b[0m\n", "a && b <c>", "tab\tsep\r\n", `"q" \ `,
+		"\x00", "\x00a", "\x00aa", "\x00aaa", "\x01\x02ab", "\"", "\u2028", "x\u2029y",
+	} {
+		s := strings.Repeat(p, textMax/len(p)+1)
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(false)
 		_ = enc.Encode(s)
-		text := b.Len() - len(`""`+"\n")
-		if want := text > base64.StdEncoding.EncodedLen(len(s)); useB64(s) != want {
-			t.Errorf("%q: useB64 %v, but JSON text is %d bytes and base64 %d", s, !want, text, base64.StdEncoding.EncodedLen(len(s)))
+		text, b64 := b.Len()-len(`""`+"\n"), base64.StdEncoding.EncodedLen(len(s))
+		if want := text > 2*b64; useB64(s) != want {
+			t.Errorf("%q x %d: useB64 %v, but JSON text is %d bytes and base64 %d", p, len(s)/len(p), !want, text, b64)
 		}
 	}
 	if !useB64("ok\xff") {
@@ -355,17 +365,22 @@ func TestExecBinaryIO(t *testing.T) {
 	if res.Stdout != "" || res.Stderr != "" {
 		t.Fatalf("text fields of base64 streams: %q %q", res.Stdout, res.Stderr)
 	}
-	// Valid UTF-8 output gets no _b64 fields, and <, > and & stay as is.
-	rec = do(t, h, "POST", "/v1/sessions/s1/exec", `{"argv":["echo"],"stdin":"h\u00e9 <&>"}`)
-	if rec.Code != 200 || strings.Contains(rec.Body.String(), "_b64") || !strings.Contains(rec.Body.String(), "\"stderr\":\"hé <&>\"") {
-		t.Fatalf("text exec: %d %s", rec.Code, rec.Body)
+	// Valid UTF-8 output gets no _b64 fields, even with escapes (ANSI
+	// colour, quotes), and <, > and & stay as is.
+	rec = do(t, h, "POST", "/v1/sessions/s1/exec", `{"argv":["echo"],"stdin":"h\u00e9 <&> \u001b[31m[\"x\"]\u001b[0m\n"}`)
+	res.Stderr, res.StderrB64 = "", nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != 200 || strings.Contains(rec.Body.String(), "_b64") ||
+		!strings.Contains(rec.Body.String(), "<&>") || res.Stderr != "hé <&> \x1b[31m[\"x\"]\x1b[0m\n" {
+		t.Fatalf("text exec: %d %s %v", rec.Code, rec.Body, err)
 	}
-	// Base64 also carries output that is smaller that way (a NUL is 6
-	// bytes as JSON text).
-	rec = do(t, h, "POST", "/v1/sessions/s1/exec", `{"argv":["x"],"stdin":"\u0000\u0000\u0000\u0000"}`)
-	res.StderrB64 = nil
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || string(res.StderrB64) != "\x00\x00\x00\x00" || res.Stderr != "" {
-		t.Fatalf("NUL output: %d %s %v", rec.Code, rec.Body, err)
+	// Base64 also carries large output that JSON text would blow up (a NUL
+	// is 6 bytes as JSON text).
+	nuls := strings.Repeat("\x00", textMax+1)
+	body, _ = json.Marshal(map[string]any{"argv": []string{"x"}, "stdin": nuls})
+	rec = do(t, h, "POST", "/v1/sessions/s1/exec", string(body))
+	res.Stderr, res.StderrB64 = "", nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || string(res.StderrB64) != nuls || res.Stderr != "" {
+		t.Fatalf("NUL output: %d %.200s %v", rec.Code, rec.Body, err)
 	}
 }
 
