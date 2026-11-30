@@ -1,0 +1,163 @@
+//go:build linux
+
+// Command warmpoold serves the warmpool API: Firecracker microVM sandboxes
+// restored from snapshots, with a warm pool of pre-restored, paused VMs.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/dbabi/warmpool/internal/agentproto"
+	"github.com/dbabi/warmpool/internal/api"
+	"github.com/dbabi/warmpool/internal/service"
+	"github.com/dbabi/warmpool/internal/vm"
+)
+
+func main() {
+	var (
+		sock     = flag.String("socket", "/run/warmpool/warmpool.sock", "Unix socket for the API (mode 0600)")
+		tcp      = flag.String("listen", "", "optional extra TCP listener, loopback only (e.g. 127.0.0.1:18150)")
+		state    = flag.String("state", "/srv/warmpool/state", "state dir on a reflink-capable filesystem")
+		fcBin    = flag.String("firecracker", "/srv/warmpool/bin/firecracker", "firecracker binary")
+		jailer   = flag.String("jailer", "/srv/warmpool/bin/jailer", "jailer binary")
+		kernel   = flag.String("kernel", "/srv/warmpool/images/vmlinux", "guest kernel")
+		rootfs   = flag.String("rootfs", "/srv/warmpool/images/rootfs.ext4", "base rootfs")
+		poolSize = flag.Int("pool", 4, "warm pool size (0 disables)")
+		poolPar  = flag.Int("pool-concurrency", 2, "parallel restores while refilling")
+		maxSess  = flag.Int("max-sessions", 16, "concurrent sessions")
+		memMiB   = flag.Int("mem", 256, "guest memory MiB")
+		vcpus    = flag.Int("vcpus", 1, "guest vCPUs")
+		backend  = flag.String("backend", "uffd", "restore memory backend: uffd or file")
+		prefetch = flag.Bool("prefetch", false, "uffd: prefetch the template's recorded working set")
+		tmpl     = flag.String("template", "base", "default template (built from a cold boot if missing)")
+		bootArgs = flag.String("boot-args", "", "extra guest kernel arguments for cold boots and new templates")
+		record   = flag.Bool("record-ws", false, "re-record the default template's working set at startup")
+	)
+	flag.Parse()
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	if *backend != string(vm.BackendUffd) && *backend != string(vm.BackendFile) {
+		log.Fatalf("bad -backend %q", *backend)
+	}
+	if *tcp != "" {
+		if err := api.CheckLoopback(*tcp); err != nil {
+			log.Fatal(err)
+		}
+	}
+	m, err := vm.NewManager(vm.Config{
+		Firecracker: *fcBin, Jailer: *jailer, Kernel: *kernel, BaseRootfs: *rootfs, StateDir: *state,
+		MaxVMs: *maxSess + *poolSize + *poolPar + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch}
+	if !l.HasTemplate(*tmpl) {
+		log.Printf("building template %q from a cold boot", *tmpl)
+		if err := buildTemplate(m, *tmpl); err != nil {
+			log.Fatal(err)
+		}
+	} else if *record {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := recordWorkingSet(ctx, m, *tmpl)
+		cancel()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize,
+		PoolConcurrency: *poolPar, MaxSessions: *maxSess})
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	h := api.Handler(svc, func() any { return m.Templates() })
+
+	if err := os.MkdirAll(filepath.Dir(*sock), 0o700); err != nil {
+		log.Fatal(err)
+	}
+	_ = os.Remove(*sock)
+	old := syscall.Umask(0o177)
+	ul, err := net.Listen("unix", *sock)
+	syscall.Umask(old)
+	if err != nil {
+		log.Fatal(err)
+	}
+	errc := make(chan error, 2)
+	go func() { errc <- api.Serve(ctx, ul, h) }()
+	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
+	if *tcp != "" {
+		tl, err := net.Listen("tcp", *tcp)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() { errc <- api.Serve(ctx, tl, h) }()
+		log.Printf("serving on tcp:%s", tl.Addr())
+	}
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		log.Printf("serve: %v", err)
+	}
+	log.Printf("shutting down: destroying sessions and pool")
+	svc.Close()
+	_ = os.Remove(*sock)
+	if n := m.InUse(); n != 0 {
+		log.Printf("warning: %d microVMs still allocated", n)
+	}
+}
+
+// buildTemplate cold-boots the base image and snapshots it once the agent
+// answers, so restores start with the agent already listening.
+func buildTemplate(m *vm.Manager, name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	mc, err := m.Boot(ctx)
+	if err != nil {
+		return err
+	}
+	defer mc.Destroy()
+	// Touch the exec path once so its pages are part of the snapshot.
+	if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"true"}}); err != nil {
+		return fmt.Errorf("warm-up exec: %w", err)
+	}
+	t, err := mc.Snapshot(ctx, name)
+	if err != nil {
+		return err
+	}
+	log.Printf("template %s ready (%d MiB, phases %+v)", t.Name, t.MemMiB, mc.Phases)
+	return recordWorkingSet(ctx, m, name)
+}
+
+// recordWorkingSet restores the template once with fault recording on,
+// runs what every session runs first (init, a trivial exec, a shell), and
+// stores the faulted pages so -prefetch can load them before they are
+// touched.
+func recordWorkingSet(ctx context.Context, m *vm.Manager, name string) error {
+	mc, err := m.Restore(ctx, name, vm.RestoreOptions{Backend: vm.BackendUffd, Resume: true, Record: true})
+	if err != nil {
+		return err
+	}
+	defer mc.Destroy()
+	if err := mc.Init(ctx); err != nil {
+		return err
+	}
+	for _, argv := range [][]string{{"true"}, {"sh", "-c", "echo; ls / >/dev/null; cat /etc/hostname"}} {
+		if _, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: argv}); err != nil {
+			return fmt.Errorf("record exec: %w", err)
+		}
+	}
+	pages := mc.RecordedPages()
+	if err := m.SaveWorkingSet(name, pages); err != nil {
+		return err
+	}
+	log.Printf("template %s: recorded working set of %d faults (%+v)", name, len(pages), mc.UffdStats())
+	return nil
+}

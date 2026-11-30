@@ -2,3 +2,4 @@
 *.ext4
 *.img
 /tmp/
+/results/tmp-*/

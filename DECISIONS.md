@@ -1,0 +1,101 @@
+# Decisions
+
+Each entry: what was decided, and why. Newest last.
+
+## 2026-11-29
+
+**KVM via nested virtualization in Lima (vz).** The Mac has no /dev/kvm. A Lima VM with
+`vmType: vz` and `nestedVirtualization: true` (4 vCPU, 6 GiB, `lima/warmpool.yaml`) exposes
+/dev/kvm, and Firecracker v1.18.0 boots in it. Everything KVM-dependent runs there; pure-Go
+logic is also tested on macOS.
+
+**Firecracker v1.18.0 and its CI guest kernel (6.1.155, aarch64).** These are the latest
+release and a kernel the Firecracker team tests. The kernel has virtio-vsock, virtio-rng,
+userfaultfd and ext4 built in, so no initrd is needed.
+
+**Guest userland: Alpine minirootfs plus a Go agent as PID 1.** The rootfs is small (29 MiB
+used), boots fast and has a busybox shell for exec. The agent (`cmd/warmpool-agent`) mounts
+/proc, /sys, /dev and tmpfs, reaps orphans, and serves requests on vsock port 52. There is no
+init system, so nothing else runs in the guest that could perturb measurements.
+
+**Agent protocol: one JSON request and one JSON response per vsock connection.** Snapshot
+restore breaks every open vsock connection (Firecracker resets the transport), so a
+connection-per-request protocol needs no reconnect logic. A connect through Firecracker's
+hybrid vsock costs far less than the restore itself.
+
+**Single reaper as PID 1.** A PID 1 must reap orphans with wait4(-1). That steals exit
+statuses from os/exec, so the agent starts children with os.StartProcess and claims statuses
+through one Reaper (`internal/agent/reaper.go`). Statuses that arrive before tracking are
+kept; a lock stops Prune from dropping them in that window.
+
+**Exec waits a short grace period for pipe EOF.** `sh -c 'cmd &'` leaves a background child
+holding stdout open. Exec returns 200 ms after the main process exits even if the pipes are
+still open, instead of hanging.
+
+**Every microVM runs under the jailer.** Each microVM gets its own chroot, its own uid/gid
+(30000 + slot), its own cgroup v2 (memory.max, pids.max) and its own network namespace, and
+Firecracker's built-in seccomp filters apply. The per-session uid comes from a slot
+allocator, so no two live microVMs share an identity. Releasing a free slot panics.
+
+**Same guest IP in every session; one netns each.** The guest's network config is baked into
+the snapshot (`ip=` kernel argument), so every clone has 172.16.0.2 behind a tap0 at
+172.16.0.1. Isolation comes from each Firecracker running in its own netns. Nothing is routed
+out of that netns, so the guest has no egress (brokered egress is a later item).
+
+**Copy-on-write rootfs via XFS reflink.** `/srv/warmpool` is an XFS loop filesystem with
+`reflink=1`, and each session's rootfs is `cp --reflink=always` of the template disk. That
+copy is constant-time and shares blocks until written. Kernel, vmstate and (for the File
+backend) memory files are hard links into the jail. The alternatives cost more: dm-thin needs
+a pool and device management, and overlayfs needs a guest-side union.
+
+**Memory: userfaultfd handler written in Go (`internal/uffd`), with the File backend kept for
+comparison.** The handler mmaps the snapshot memory file shared and read-only (one page cache
+for all clones). It serves faults with UFFDIO_COPY, and maps all-zero pages with
+UFFDIO_ZEROPAGE (no copy and no memory until written). It handles EEXIST/EAGAIN and remove
+events as Firecracker's example handler documents. It can record fault order and prefetch a
+recorded working set.
+
+**Working-set prefetch.** A template's working set is recorded once: restore, init, a few
+trivial execs, save the faulted page offsets. Later restores copy those pages in right after
+the uffd handshake, concurrently with faults. Warm-pool VMs sit paused, so their prefetch
+finishes before a client claims them. Under nested virt each fault costs about 90 µs, so
+~1,900 faults are about 170 ms that prefetch takes off the claim path.
+
+**The warm pool holds restored, paused microVMs.** A claim is Resume plus Init (clock +
+entropy) plus the client's first exec. The pool is generic (`internal/pool`), FIFO (no item
+ages forever), refills with bounded concurrency, backs off exponentially on failures, and is
+used single-shot: a claimed VM is never returned, because a used sandbox is dirty.
+
+**Fresh entropy and clock on every claim.** All clones of one snapshot wake with the same
+kernel RNG state and the snapshot's wall clock. Init writes 64 random bytes with RNDADDENTROPY
+(credited) and sets CLOCK_REALTIME before a session is handed out. The isolation check
+verifies that /dev/urandom output and kernel UUIDs differ across clones. The guest also gets a
+virtio-rng device, so the CRNG seeds at boot without blocking getrandom.
+
+**API on a Unix socket by default (0600, root), optional TCP on loopback only.** The daemon
+refuses a non-loopback `-listen`. The handler also rejects requests whose Host header is not a
+loopback name, which blocks DNS rebinding against the TCP listener. No authentication beyond
+socket permissions: the API is local-only by design, the same model as the Docker socket.
+Lima forwards nothing from this VM to the Mac.
+
+**Host-side tools shell out to `ip` and `cp`.** Netns and tap setup runs `ip -batch` (two
+execs per VM), and reflink uses `cp --reflink=always`. This avoids a netlink dependency for
+a few ms per VM, a cost the warm pool hides.
+
+**Firecracker gets Pdeathsig=SIGKILL, and startup removes stale jails.** If warmpoold dies,
+its microVMs die with it. The next start removes jail directories, `warmpool-*` netns and
+cgroups left under its own state dir. It touches nothing it did not create.
+
+**Measure under the shared host's load, and record it.** The Mac runs other workflows' VMs.
+An early probe showed a 6x guest slowdown that was entirely host contention (load average 75+
+on 18 cores). Every benchmark records the Mac's load average before and after
+(`scripts/bench-matrix.sh`), and results are labeled as nested-virt numbers.
+
+**A macOS Hypervisor.framework crash under nested KVM is a platform bug, worked around and
+documented.** The vz VM process aborts with an assertion in
+`HvCore::Hypervisor::VcpuStateManager::set_pstate` (from `handle_exception_exit`) while KVM
+guests run. It hit this VM three times and other workflows' nested VMs too
+(`results/hvf-crash/`). Hypothesis: an L2 exception taken with a PSTATE bit that Apple's
+virtual-EL2 emulation rejects (BTYPE from BTI is the leading suspect). Experiment: boot guests
+with `arm64.nobti arm64.nopauth` and compare crash-free time under the same stress
+(`scripts/hvf-stress.sh`).

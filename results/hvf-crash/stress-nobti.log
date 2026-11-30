@@ -1,0 +1,4 @@
+2026-11-30T02:03:49Z start flags=-template nobti -boot-args arm64.nobti arm64.nopauth guest_cpu=ok
+2026-11-30T02:03:59Z round=1 ok (11 microVMs per round)
+2026-11-30T02:04:08Z round=2 ok (11 microVMs per round)
+2026-11-30T02:04:17Z round=3 ok (11 microVMs per round)

@@ -81,4 +81,3 @@ func waitAgent(ctx context.Context, udsPath string, every time.Duration) error {
 		}
 	}
 }
-

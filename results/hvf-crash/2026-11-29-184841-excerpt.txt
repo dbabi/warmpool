@@ -1,0 +1,19 @@
+Excerpt of com.apple.Virtualization.VirtualMachine-2026-11-29-184841.ips (restart attempt after the first crash)
+timestamp: 2026-11-29 18:48:41.00 -0700
+os_version: macOS 26.7.3 (25G342)
+captureTime: 2026-11-29 18:48:40.8273 -0700
+exception: {'codes': '0x0000000000000001, 0x000000023847e148', 'rawCodes': [1, 9534169416], 'type': 'EXC_BREAKPOINT', 'signal': 'SIGTRAP'}
+termination: {'flags': 0, 'code': 5, 'namespace': 'SIGNAL', 'indicator': 'Trace/BPT trap: 5', 'byProc': 'exc handler', 'byPid': 79903}
+asi: {'libsystem_c.dylib': ['assertion failed']}
+   Hypervisor Base::assertion_trap()
+   Hypervisor Hv::Vm::deallocate_host_space(unsigned long long)
+   Hypervisor HvCore::Hypervisor::GuestHypervisorSpaceManager::~GuestHypervisorSpaceManager()
+   Hypervisor HvCore::Hypervisor::GuestHypervisorSpaceManager::create(HvCore::Hypervisor::GuestHypervisorSpaceManager::Delegate&, unsigned int, unsigned char, unsigned char)
+   Hypervisor Hv::Vm::Vm(unsigned int, unsigned int, bool)
+   Hypervisor Hv::Vm::create(hv_vm_config_s* const&)
+   Hypervisor hv_vm_create
+   com.apple.Virtualization.VirtualMachine None
+   com.apple.Virtualization.VirtualMachine None
+   com.apple.Virtualization.VirtualMachine None
+   com.apple.Virtualization.VirtualMachine None
+   com.apple.Virtualization.VirtualMachine None

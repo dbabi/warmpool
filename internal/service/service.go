@@ -1,0 +1,392 @@
+// Package service holds sessions: it claims microVMs from the warm pool (or
+// restores or boots them), runs requests against them and tears them down.
+// It depends on small interfaces so the logic is testable without KVM.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/dbabi/warmpool/internal/agentproto"
+	"github.com/dbabi/warmpool/internal/pool"
+)
+
+// Machine is one microVM.
+type Machine interface {
+	ID() string
+	Resume(ctx context.Context) error
+	Init(ctx context.Context) error
+	Call(ctx context.Context, req *agentproto.Request) (*agentproto.Response, error)
+	Snapshot(ctx context.Context, template string) error
+	Destroy() error
+	Info() MachineInfo
+}
+
+// MachineInfo describes a microVM for the API.
+type MachineInfo struct {
+	Template string  `json:"template,omitempty"`
+	Pid      int     `json:"pid"`
+	UID      int     `json:"uid"`
+	Phases   []Phase `json:"phases"`
+	Uffd     any     `json:"uffd,omitempty"`
+}
+
+// Phase is one timed step.
+type Phase struct {
+	Name string        `json:"name"`
+	Dur  time.Duration `json:"ns"`
+}
+
+// Launcher makes microVMs.
+type Launcher interface {
+	// Restore loads template; paused leaves the vCPUs stopped.
+	Restore(ctx context.Context, template string, paused bool) (Machine, error)
+	// Boot cold-boots the base image.
+	Boot(ctx context.Context) (Machine, error)
+	// HasTemplate reports whether template exists.
+	HasTemplate(name string) bool
+}
+
+// Config tunes a Service.
+type Config struct {
+	DefaultTemplate string
+	PoolSize        int
+	PoolConcurrency int
+	MaxSessions     int
+	// CreateTimeout bounds restore/boot plus activation.
+	CreateTimeout time.Duration
+}
+
+// Source says how a session's microVM was obtained.
+type Source string
+
+// Sources.
+const (
+	SourceWarm    Source = "warm"    // claimed from the pool (pre-restored, paused)
+	SourceRestore Source = "restore" // restored from a snapshot on demand
+	SourceCold    Source = "cold"    // booted from the kernel
+)
+
+// Mode lets a client force a path (for benchmarks).
+type Mode string
+
+// Modes.
+const (
+	ModeAuto    Mode = ""
+	ModeRestore Mode = "restore"
+	ModeCold    Mode = "cold"
+)
+
+// Errors.
+var (
+	ErrNotFound     = errors.New("session not found")
+	ErrTooMany      = errors.New("too many sessions")
+	ErrBadRequest   = errors.New("bad request")
+	ErrNoTemplate   = errors.New("template not found")
+	ErrShuttingDown = errors.New("shutting down")
+)
+
+// Session is one live sandbox.
+type Session struct {
+	ID       string        `json:"id"`
+	Template string        `json:"template,omitempty"`
+	Source   Source        `json:"source"`
+	Created  time.Time     `json:"created"`
+	CreateNS time.Duration `json:"create_ns"`
+	Machine  MachineInfo   `json:"machine"`
+
+	m  Machine
+	mu sync.RWMutex // ops hold R; Destroy holds W
+	// gone is set under mu.Lock by Destroy.
+	gone bool
+}
+
+// Service is safe for concurrent use.
+type Service struct {
+	cfg  Config
+	l    Launcher
+	pool *pool.Pool[Machine]
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+	pending  int
+	closed   bool
+}
+
+type poolFactory struct {
+	l        Launcher
+	template string
+}
+
+func (f poolFactory) Create(ctx context.Context) (Machine, error) {
+	return f.l.Restore(ctx, f.template, true)
+}
+func (f poolFactory) Destroy(m Machine) { _ = m.Destroy() }
+
+// New starts a Service. The pool fills in the background.
+func New(l Launcher, cfg Config) *Service {
+	if cfg.CreateTimeout == 0 {
+		cfg.CreateTimeout = 60 * time.Second
+	}
+	if cfg.MaxSessions == 0 {
+		cfg.MaxSessions = 16
+	}
+	s := &Service{cfg: cfg, l: l, sessions: map[string]*Session{}}
+	if cfg.PoolSize > 0 && cfg.DefaultTemplate != "" {
+		s.pool = pool.New[Machine](poolFactory{l, cfg.DefaultTemplate},
+			pool.Config{Target: cfg.PoolSize, Concurrency: cfg.PoolConcurrency})
+	}
+	return s
+}
+
+// PoolStats reports warm pool counters (zero value without a pool).
+func (s *Service) PoolStats() pool.Stats {
+	if s.pool == nil {
+		return pool.Stats{}
+	}
+	return s.pool.Stats()
+}
+
+// WaitPool blocks until the pool is full.
+func (s *Service) WaitPool(ctx context.Context) error {
+	if s.pool == nil {
+		return nil
+	}
+	return s.pool.WaitReady(ctx, s.cfg.PoolSize)
+}
+
+// Create starts a session.
+func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Session, error) {
+	if template == "" {
+		template = s.cfg.DefaultTemplate
+	}
+	if mode != ModeCold && !s.l.HasTemplate(template) {
+		return nil, fmt.Errorf("%w: %q", ErrNoTemplate, template)
+	}
+	if mode != ModeAuto && mode != ModeRestore && mode != ModeCold {
+		return nil, fmt.Errorf("%w: mode %q", ErrBadRequest, mode)
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrShuttingDown
+	}
+	if len(s.sessions)+s.pending >= s.cfg.MaxSessions {
+		s.mu.Unlock()
+		return nil, ErrTooMany
+	}
+	s.pending++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.pending--
+		s.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CreateTimeout)
+	defer cancel()
+	start := time.Now()
+	m, src, err := s.obtain(ctx, template, mode)
+	if err != nil {
+		return nil, err
+	}
+	if src != SourceCold {
+		if err := m.Resume(ctx); err != nil {
+			_ = m.Destroy()
+			return nil, fmt.Errorf("resume: %w", err)
+		}
+	}
+	if err := m.Init(ctx); err != nil {
+		_ = m.Destroy()
+		return nil, fmt.Errorf("init: %w", err)
+	}
+	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m}
+	if src != SourceCold {
+		sess.Template = template
+	}
+	sess.Machine = m.Info()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = m.Destroy()
+		return nil, ErrShuttingDown
+	}
+	s.sessions[sess.ID] = sess
+	s.mu.Unlock()
+	return sess, nil
+}
+
+func (s *Service) obtain(ctx context.Context, template string, mode Mode) (Machine, Source, error) {
+	switch {
+	case mode == ModeCold:
+		m, err := s.l.Boot(ctx)
+		return m, SourceCold, err
+	case mode == ModeAuto && s.pool != nil && template == s.cfg.DefaultTemplate:
+		m, hit, err := s.pool.Get(ctx)
+		if hit {
+			return m, SourceWarm, err
+		}
+		return m, SourceRestore, err
+	default:
+		m, err := s.l.Restore(ctx, template, true)
+		return m, SourceRestore, err
+	}
+}
+
+func (s *Service) get(id string) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return sess, nil
+}
+
+// with runs f under the session's read lock, failing if it was destroyed.
+func (s *Service) with(id string, f func(*Session) error) error {
+	sess, err := s.get(id)
+	if err != nil {
+		return err
+	}
+	sess.mu.RLock()
+	defer sess.mu.RUnlock()
+	if sess.gone {
+		return ErrNotFound
+	}
+	return f(sess)
+}
+
+// Get returns a session.
+func (s *Service) Get(id string) (*Session, error) { return s.get(id) }
+
+// List returns all sessions.
+func (s *Service) List() []*Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*Session, 0, len(s.sessions))
+	for _, v := range s.sessions {
+		out = append(out, v)
+	}
+	return out
+}
+
+// ExecRequest runs a command in a session.
+type ExecRequest struct {
+	Argv      []string `json:"argv"`
+	Env       []string `json:"env,omitempty"`
+	Dir       string   `json:"dir,omitempty"`
+	Stdin     string   `json:"stdin,omitempty"`
+	TimeoutMS int      `json:"timeout_ms,omitempty"`
+}
+
+// ExecResult is the outcome of ExecRequest.
+type ExecResult struct {
+	ExitCode  int           `json:"exit_code"`
+	Stdout    string        `json:"stdout"`
+	Stderr    string        `json:"stderr"`
+	TimedOut  bool          `json:"timed_out,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+	Duration  time.Duration `json:"duration_ns"`
+}
+
+// MaxExecTimeout caps one exec.
+const MaxExecTimeout = 10 * time.Minute
+
+// Exec runs a command.
+func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResult, error) {
+	if len(r.Argv) == 0 {
+		return nil, fmt.Errorf("%w: empty argv", ErrBadRequest)
+	}
+	timeout := time.Duration(r.TimeoutMS) * time.Millisecond
+	if timeout <= 0 || timeout > MaxExecTimeout {
+		timeout = MaxExecTimeout
+	}
+	var out *ExecResult
+	err := s.with(id, func(sess *Session) error {
+		// The guest enforces the timeout; the host deadline is a backstop.
+		cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
+		defer cancel()
+		start := time.Now()
+		resp, err := sess.m.Call(cctx, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv, Env: r.Env,
+			Dir: r.Dir, Stdin: []byte(r.Stdin), TimeoutMS: int(timeout / time.Millisecond)})
+		if err != nil {
+			return err
+		}
+		out = &ExecResult{ExitCode: resp.ExitCode, Stdout: string(resp.Stdout), Stderr: string(resp.Stderr),
+			TimedOut: resp.TimedOut, Truncated: resp.Truncated, Duration: time.Since(start)}
+		return nil
+	})
+	return out, err
+}
+
+// PutFile writes a file in a session.
+func (s *Service) PutFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
+	return s.with(id, func(sess *Session) error {
+		_, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpPut, Path: path, Data: data, Mode: mode})
+		return err
+	})
+}
+
+// GetFile reads a file from a session.
+func (s *Service) GetFile(ctx context.Context, id, path string) ([]byte, error) {
+	var data []byte
+	err := s.with(id, func(sess *Session) error {
+		resp, err := sess.m.Call(ctx, &agentproto.Request{Op: agentproto.OpGet, Path: path})
+		if err != nil {
+			return err
+		}
+		data = resp.Data
+		return nil
+	})
+	return data, err
+}
+
+// Snapshot saves a session as a new template that later sessions can be
+// created from. The session keeps running.
+func (s *Service) Snapshot(ctx context.Context, id, template string) error {
+	if template == "" || s.l.HasTemplate(template) {
+		return fmt.Errorf("%w: template name %q empty or taken", ErrBadRequest, template)
+	}
+	return s.with(id, func(sess *Session) error { return sess.m.Snapshot(ctx, template) })
+}
+
+// Destroy tears a session down. It waits for in-flight requests.
+func (s *Service) Destroy(id string) error {
+	s.mu.Lock()
+	sess, ok := s.sessions[id]
+	if ok {
+		delete(s.sessions, id)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return ErrNotFound
+	}
+	sess.mu.Lock()
+	sess.gone = true
+	sess.mu.Unlock()
+	return sess.m.Destroy()
+}
+
+// Close destroys every session and the pool.
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.closed = true
+	ids := make([]string, 0, len(s.sessions))
+	for id := range s.sessions {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = s.Destroy(id) }()
+	}
+	wg.Wait()
+	if s.pool != nil {
+		s.pool.Close()
+	}
+}

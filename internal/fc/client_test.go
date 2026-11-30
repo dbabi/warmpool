@@ -60,7 +60,9 @@ func TestClientRequests(t *testing.T) {
 		func() error { return c.PutMachineConfig(ctx, MachineConfig{VcpuCount: 1, MemSizeMib: 128}) },
 		func() error { return c.PutBootSource(ctx, BootSource{KernelImagePath: "/vmlinux"}) },
 		func() error { return c.PutDrive(ctx, Drive{DriveID: "rootfs", PathOnHost: "/r", IsRootDevice: true}) },
-		func() error { return c.PutNetworkInterface(ctx, NetworkInterface{IfaceID: "eth0", HostDevName: "tap0"}) },
+		func() error {
+			return c.PutNetworkInterface(ctx, NetworkInterface{IfaceID: "eth0", HostDevName: "tap0"})
+		},
 		func() error { return c.PutVsock(ctx, Vsock{GuestCID: 3, UdsPath: "/v.sock"}) },
 		func() error { return c.PutEntropy(ctx) },
 		func() error { return c.Start(ctx) },

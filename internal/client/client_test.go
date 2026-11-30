@@ -1,0 +1,71 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/dbabi/warmpool/internal/api"
+	"github.com/dbabi/warmpool/internal/pool"
+	"github.com/dbabi/warmpool/internal/service"
+)
+
+type stubSvc struct{ api.Service }
+
+func (stubSvc) Create(_ context.Context, t string, m service.Mode) (*service.Session, error) {
+	return &service.Session{ID: "x", Template: t, Source: service.Source(m)}, nil
+}
+func (stubSvc) Exec(_ context.Context, id string, r service.ExecRequest) (*service.ExecResult, error) {
+	if id != "x" {
+		return nil, service.ErrNotFound
+	}
+	return &service.ExecResult{ExitCode: 1, Stdout: r.Argv[2], Stderr: "bad\n"}, nil
+}
+func (stubSvc) PutFile(context.Context, string, string, []byte, uint32) error { return nil }
+func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)       { return []byte{0, 1}, nil }
+func (stubSvc) Destroy(string) error                                          { return nil }
+func (stubSvc) List() []*service.Session                                      { return nil }
+func (stubSvc) PoolStats() pool.Stats                                         { return pool.Stats{Target: 1, Ready: 1} }
+
+func TestClientOverUnixSocket(t *testing.T) {
+	dir, _ := os.MkdirTemp("", "warmpool-cl")
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: api.Handler(stubSvc{}, func() any { return nil })}
+	go func() { _ = srv.Serve(l) }()
+	defer srv.Close()
+	c := New(sock)
+	ctx := context.Background()
+	s, err := c.Create(ctx, "base", service.ModeCold)
+	if err != nil || s.ID != "x" || s.Template != "base" || s.Source != "cold" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	out, err := c.Sh(ctx, "x", "echo")
+	if err == nil || out != "echo" {
+		t.Fatalf("Sh should fail on exit 1: %q %v", out, err)
+	}
+	var ae *Error
+	if _, err := c.Exec(ctx, "nope", service.ExecRequest{Argv: []string{"a", "b", "c"}}); !errors.As(err, &ae) || ae.Status != 404 {
+		t.Fatalf("%v", err)
+	}
+	if b, err := c.GetFile(ctx, "x", "/f"); err != nil || len(b) != 2 {
+		t.Fatalf("%v %v", b, err)
+	}
+	if err := c.PutFile(ctx, "x", "/f", []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WaitPoolFull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Destroy(ctx, "x"); err != nil {
+		t.Fatal(err)
+	}
+}

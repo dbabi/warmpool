@@ -95,7 +95,7 @@ type Handler struct {
 	err   error
 
 	faults, copied, zero, prefetched, exists atomic.Uint64
-	handshake                               time.Duration
+	handshake                                time.Duration
 
 	recMu    sync.Mutex
 	recorded []uint64
