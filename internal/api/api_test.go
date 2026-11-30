@@ -303,6 +303,8 @@ func TestWriteErrCodes(t *testing.T) {
 		{errors.Join(errors.New("x"), context.DeadlineExceeded), 504},
 		{fmt.Errorf("session busy: %w", context.Canceled), 499},
 		{fmt.Errorf("restore: %w", vm.ErrNoSlots), 503},
+		{service.ErrTooMany, 503},
+		{service.ErrShuttingDown, 503},
 		{fmt.Errorf("obtain: %w", pool.ErrClosed), 503},
 		{errors.New("other"), 500},
 	} {
@@ -313,6 +315,10 @@ func TestWriteErrCodes(t *testing.T) {
 		log.SetOutput(os.Stderr)
 		if rec.Code != c.code {
 			t.Errorf("%v: got %d want %d", c.err, rec.Code, c.code)
+		}
+		full := errors.Is(c.err, service.ErrTooMany) || errors.Is(c.err, vm.ErrNoSlots)
+		if ra := rec.Header().Get("Retry-After"); (ra == "1") != full {
+			t.Errorf("%v: Retry-After %q", c.err, ra)
 		}
 		// Only internal errors are logged; a client that left is not one.
 		if (logged.Len() > 0) != (c.code == 500) {

@@ -41,6 +41,8 @@ func main() {
 		poolPar  = flag.Int("pool-concurrency", 2, "parallel restores while refilling")
 		refillD  = flag.Duration("refill-delay", 0, "hold pool refills this long after a hit, so they do not compete with the claimed VM")
 		maxSess  = flag.Int("max-sessions", 16, "concurrent sessions")
+		maxVMs   = flag.Int("max-vms", 0, "one budget of microVMs for sessions and every pool (default -max-sessions plus all pools plus -pool-concurrency)")
+		admitW   = flag.Duration("admit-wait", 0, "a create waits this long, first come first served, for a session place and a microVM before a 503 (0: refuse at once)")
 		memMiB   = flag.Int("mem", 256, "guest memory MiB")
 		vcpus    = flag.Int("vcpus", 1, "guest vCPUs")
 		backend  = flag.String("backend", "uffd", "restore memory backend: uffd or file")
@@ -81,6 +83,13 @@ func main() {
 		}
 		pooled = autoCfg.Total // the VM cap must hold every pool at once
 	}
+	budget := *maxVMs
+	if budget <= 0 {
+		budget = *maxSess + pooled + *poolPar
+	}
+	if *admitW < 0 {
+		log.Fatal("-admit-wait must be 0 or more")
+	}
 	if *tcp != "" {
 		if err := api.CheckLoopback(*tcp); err != nil {
 			log.Fatal(err)
@@ -93,7 +102,8 @@ func main() {
 	defer lock.Close()
 	m, err := vm.NewManager(vm.Config{
 		Firecracker: *fcBin, Jailer: *jailer, Kernel: *kernel, BaseRootfs: *rootfs, StateDir: *state,
-		MaxVMs: *maxSess + pooled + *poolPar + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
+		// One more than the budget: a working-set recording runs outside it.
+		MaxVMs: budget + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -170,7 +180,7 @@ func main() {
 		ls = append(ls, tl)
 	}
 	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize, Pools: pools, Auto: autoCfg,
-		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess})
+		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess, MaxVMs: budget, AdmitWait: *admitW})
 	h := api.Handler(svc, func() any { return m.Templates() })
 	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
 	for name, n := range pools {

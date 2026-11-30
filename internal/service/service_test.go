@@ -966,3 +966,114 @@ func TestAutoTotalCapsAllPools(t *testing.T) {
 		t.Fatalf("targets a %d, b %d; want 3 and 1 (Total 4)", st["a"].Target, st["b"].Target)
 	}
 }
+
+func TestAdmissionIsFIFO(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: 5 * time.Second})
+	defer s.Close()
+	ctx := context.Background()
+	a, err := s.Create(ctx, "", ModeCold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 2)
+	start := func(name string) {
+		go func() {
+			sess, err := s.Create(ctx, "", ModeCold)
+			if err != nil {
+				got <- name + ": " + err.Error()
+				return
+			}
+			got <- name
+			<-time.After(100 * time.Millisecond)
+			_ = s.Destroy(sess.ID)
+		}()
+	}
+	start("b")
+	waitFor(t, "b queued", s.places.waiting)
+	start("c")
+	time.Sleep(20 * time.Millisecond) // c queues behind b
+	if err := s.Destroy(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if first, second := <-got, <-got; first != "b" || second != "c" {
+		t.Fatalf("admitted %q then %q, want b then c", first, second)
+	}
+}
+
+func TestAdmissionWaitIsBounded(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: 100 * time.Millisecond})
+	defer s.Close()
+	ctx := context.Background()
+	if _, err := s.Create(ctx, "", ModeCold); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := s.Create(ctx, "", ModeCold)
+	if d := time.Since(start); !errors.Is(err, ErrTooMany) || d < 100*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("got %v after %v, want ErrTooMany after the 100 ms bound", err, d)
+	}
+	if s.places.waiting() {
+		t.Fatal("a timed-out create is still queued")
+	}
+}
+
+func TestBudgetEvictsAnotherTemplatesIdleVM(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"], l.templates["other"] = true, true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Pools: map[string]int{"alt": 2}, MaxVMs: 3, AdmitWait: 2 * time.Second})
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.WaitPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Create(ctx, "other", ModeAuto)
+	if err != nil || sess.Source != SourceRestore {
+		t.Fatalf("%+v %v", sess, err)
+	}
+	st := s.PoolsStats()
+	if ev := st["base"].Evicted + st["alt"].Evicted; ev != 1 {
+		t.Fatalf("evicted %d pool VMs, want 1: %+v", ev, st)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := l.live.Load(); n != 3 {
+		t.Fatalf("%d VMs live, want MaxVMs 3", n)
+	}
+}
+
+func TestPoolsYieldToWaitingCreates(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, MaxVMs: 2, AdmitWait: 2 * time.Second})
+	defer s.Close()
+	ctx := context.Background()
+	_ = s.WaitPool(ctx)
+	s1, err := s.Create(ctx, "", ModeAuto) // a hit; the refill takes the second VM
+	if err != nil || s1.Source != SourceWarm {
+		t.Fatalf("%+v %v", s1, err)
+	}
+	waitFor(t, "the refill", func() bool { return s.PoolStats().Ready == 1 })
+	s2, err := s.Create(ctx, "", ModeAuto) // a hit; no VM is left for a refill
+	if err != nil || s2.Source != SourceWarm {
+		t.Fatalf("%+v %v", s2, err)
+	}
+	done := make(chan *Session, 1)
+	go func() {
+		sess, err := s.Create(ctx, "", ModeAuto) // a miss: waits for a VM
+		if err != nil {
+			t.Error(err)
+		}
+		done <- sess
+	}()
+	waitFor(t, "a create waiting for a VM", s.units.waiting)
+	if err := s.Destroy(s1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s3 := <-done; s3 == nil || s3.Source != SourceRestore {
+		t.Fatalf("%+v: want the freed VM to go to the waiting create", s3)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if st := s.PoolStats(); st.Ready != 0 {
+		t.Fatalf("the pool refilled with the VM a create was waiting for: %+v", st)
+	}
+}
