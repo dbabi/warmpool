@@ -53,13 +53,13 @@ jobs:
           go-version-file: go.mod
       - name: go test -race
         run: go test -race -count=1 ./...
-      - name: root-only tests (real userfaultfd, RNDADDENTROPY/RNDRESEEDCRNG)
+      - name: root-only tests (real userfaultfd, RNDADDENTROPY/RNDRESEEDCRNG, egress in scratch netns)
         # /dev/userfaultfd and the RNG ioctls need root. KVM tests are not
         # run here: they need /dev/kvm and Firecracker (WARMPOOL_INTEGRATION=1).
         run: |
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
-            go test -race -count=3 -v -run 'Test(ServesFaults|Prefetch|Close|Stops|Rejects|Faulting|FaultErr|IsZero|AddEntropyRoot)' \
-            ./internal/uffd ./internal/agent 2>&1 | tee uffd.log
+            go test -race -count=3 -v -run 'Test(ServesFaults|Prefetch|Close|Stops|Rejects|Faulting|FaultErr|IsZero|AddEntropyRoot|EgressRoot)' \
+            ./internal/uffd ./internal/agent ./internal/egress 2>&1 | tee uffd.log
           if grep -q -- '--- SKIP' uffd.log; then echo "a root-only test skipped"; exit 1; fi
 
   test-macos:
