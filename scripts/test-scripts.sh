@@ -155,6 +155,9 @@ touch "$st/up"
 run isolation-run.sh results/iso 2
 check "isolation-run: runs" [ "$rc" = 0 ]
 check "isolation-run: -out is the physical path" has "-out $repo/results/iso " "$st/calls"
+check "isolation-run: default warmpoold flags" has "warmpoold -pool 4 -max-sessions 4 >" "$st/calls"
+run isolation-run.sh results/iso 2 -backend file -prewarm
+check "isolation-run: passes extra warmpoold flags through" has "warmpoold -pool 4 -max-sessions 4 -backend file -prewarm >" "$st/calls"
 
 # A stopped VM, too little free memory at first (the shared-host rule), and a run
 # from a terminal, where Lima would offer to start the VM.

@@ -267,6 +267,11 @@ warm-uffd-ws-hold warm $n ${common[*]} -pool 4 -backend uffd -prefetch -refill-d
 warm-file-prewarm warm $n ${common[*]} -pool 4 -backend file -prewarm
 warm-uffd-ws-prewarm warm $n ${common[*]} -pool 4 -backend uffd -prefetch -prewarm
 warm-best warm $n ${common[*]} -pool 4 -backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms
+warm-best-ksm warm $n ${common[*]} -pool 4 -backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms -ksm
+warm-file-running warm $n ${common[*]} -pool 4 -backend file -prewarm -pool-running -refill-delay 500ms
+warm-best-p16 warm $n ${common[*]} -pool 16 -backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms
+warm-best-ksm-p16 warm $n ${common[*]} -pool 16 -backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms -ksm
+warm-file-running-p16 warm $n ${common[*]} -pool 16 -backend file -prewarm -pool-running -refill-delay 500ms
 M
 }
 want() { [ ${#configs[@]} -eq 0 ] && return 0; local x; for x in "${configs[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }

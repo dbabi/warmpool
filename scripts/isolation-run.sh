@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Run the isolation check against a fresh warmpoold in the Lima VM.
-# Usage: scripts/isolation-run.sh <out-prefix-inside-repo> [n]
+# Usage: scripts/isolation-run.sh <out-prefix-inside-repo> [n] [warmpoold flags...]
+# Extra flags follow -pool 4 -max-sessions n+2, so they can override them.
 # Retries up to 3 times if the VM dies mid-run (results/hvf-crash/).
 set -euo pipefail
 # Physical paths: the VM mounts the repo by its real path, not via symlinks.
 cd -P "$(dirname "$0")/.."
 prefix=${1:?out prefix}
 n=${2:-8}
+shift $(( $# < 2 ? $# : 2 ))
+flags="-pool 4 -max-sessions $((n + 2))"
+for a in "$@"; do flags+=" $(printf '%q' "$a")"; done
 mkdir -p "$(dirname "$prefix")"
 abs="$(cd -P "$(dirname "$prefix")" && pwd -P)/$(basename "$prefix")"
 # `limactl start` on a missing instance creates one from Lima's default
@@ -26,13 +30,13 @@ for try in 1 2 3; do
 	if scripts/vm.sh bash -c '
 		scripts/setup-host.sh > /dev/null
 		pkill -TERM -x warmpoold || true; sleep 1
-		setsid nohup bin/linux/warmpoold -pool 4 -max-sessions '"$((n + 2))"' > /tmp/warmpool-daemon.log 2>&1 < /dev/null &
+		setsid nohup bin/linux/warmpoold '"$flags"' > /tmp/warmpool-daemon.log 2>&1 < /dev/null &
 		for i in $(seq 600); do curl -sf --unix-socket /run/warmpool/warmpool.sock http://localhost/v1/stats | grep -q "\"ready\":4" && break; sleep 0.2; done
 		hostip=$(ip -4 -o addr show scope global | awk "{print \$4}" | cut -d/ -f1 | head -1)
 		rm -f '"$abs"'.txt
 		rc=0
 		bin/linux/warmpool isolation -n '"$n"' -host-ip "$hostip" -out '"$abs"' || rc=$?
-		cp /tmp/warmpool-daemon.log '"$abs"'.daemon.log
+		{ echo "warmpoold '"$flags"'"; cat /tmp/warmpool-daemon.log; } > '"$abs"'.daemon.log
 		pkill -TERM -x warmpoold || true
 		exit $rc'; then
 		exit 0
