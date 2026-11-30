@@ -1,0 +1,9 @@
+{
+  "name": "base",
+  "vcpus": 1,
+  "mem_mib": 256,
+  "created": "2026-11-30T06:52:11.573656715Z",
+  "source": "boot",
+  "working_set_pages": 1902,
+  "selection": "median claim+exec over trials: base-cand1=31.7ms base-cand2=29.7ms base-cand3=42.9ms; kept base-cand2"
+}

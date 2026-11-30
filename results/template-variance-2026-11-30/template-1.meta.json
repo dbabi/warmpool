@@ -1,0 +1,8 @@
+{
+  "name": "base",
+  "vcpus": 1,
+  "mem_mib": 256,
+  "created": "2026-11-30T06:39:50.582149258Z",
+  "source": "boot",
+  "working_set_pages": 2005
+}
