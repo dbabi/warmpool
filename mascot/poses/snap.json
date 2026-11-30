@@ -1,0 +1,41 @@
+{
+ "name": "snap",
+ "size": [
+  32,
+  32
+ ],
+ "rows": [
+  "................................",
+  "................................",
+  "................o...............",
+  "...............ofo..............",
+  "..............ohffo.............",
+  "..............ofFfo.............",
+  "..o............oFo..............",
+  ".oyo......oooooodoooooo.........",
+  "oyo.o....othhhhhhhhhhtCo........",
+  "yoyoyo...ottttttttttttCCo.......",
+  "ooyyo....ottttttttttttCCo.......",
+  "..okkooo.ohcccccccccccCCo.......",
+  ".okkkkkkoohcccccccccccfFo.......",
+  ".okkhlkkoohcchoccchoccCCo.......",
+  ".okkllkkcchccoocccooccCCo.......",
+  ".okkllkkcohcccccccccccCCo.......",
+  ".okkkkkkoohcpccoooccpcCCo.......",
+  "..oooooo.ohcccccocccccCCo.......",
+  "......oooohcccccccccccCCoooo....",
+  ".....orrrrrrrrrrrrrrrrrrrrrro...",
+  "....orrhhhhrrrrrrhhrrrrrhhrrro..",
+  "..ooorrrrhhrrrrrrhhrrrrrhhrrro..",
+  ".ovvvRrrrhhrrrrrrhhrrrrrhhrrRvo.",
+  "owwwwwRRRHHRRRRRRHHRRRRRHHRRwwwo",
+  "owwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo",
+  "owwwvwwwwwwwwwwwwwwwwvwwwwwwwwwo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  ".oWWWWWWWWWWWWWWWWWWWWWWWWWWWWo.",
+  "..oooooooooooooooooooooooooooo..",
+  "................................",
+  "................................"
+ ]
+}

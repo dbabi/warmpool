@@ -1,3 +1,5 @@
+<p align="center"><img src="mascot/banner.png" alt="warmpool banner: Kip, a pixel-art microVM cube in a swim ring, and the warmpool wordmark" width="560"></p>
+
 <p align="center">
   <a href="https://github.com/dbabi/warmpool/actions/workflows/ci.yml"><img src="https://github.com/dbabi/warmpool/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/dbabi/warmpool" alt="License: Apache-2.0"></a>

@@ -1,0 +1,41 @@
+{
+ "name": "nap",
+ "size": [
+  32,
+  32
+ ],
+ "rows": [
+  "............................SS..",
+  ".............................S..",
+  "............................SS..",
+  ".........................SSS....",
+  "..........................S.....",
+  ".........................SSS....",
+  "................................",
+  "..........ooooooooooooo.........",
+  ".........othhhhhhhhhhtCo........",
+  ".........ottttttttttttCCo.......",
+  ".........ottttttttttttCCo.......",
+  ".........ohcccccccccccCCo.......",
+  ".........ohcccccccccccfFo.......",
+  ".........ohcccccccccccCCo.......",
+  ".........ohccoocccooccCCo.......",
+  ".........ohcccccccccccCCo.......",
+  ".........ohcpccoooccpcCCo.......",
+  ".........ohcccccccccccCCo.......",
+  "......oooohcccccccccccCCoooo....",
+  ".....orrrrrrrrrrrrrrrrrrrrrro...",
+  "....orrhhhhrrrrrrhhrrrrrhhrrro..",
+  "..ooorrrrhhrrrrrrhhrrrrrhhrrro..",
+  ".ovvhRrrrhhrrrrrrhhrrrrrhhrrRvo.",
+  "owwwwwRRRHHRRRRRRHHRRRRRHHRRwwwo",
+  "owwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo",
+  "owwvwwwwwwwwwwwwwwwwwwvwwwwwwwwo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  ".oWWWWWWWWWWWWWWWWWWWWWWWWWWWWo.",
+  "..oooooooooooooooooooooooooooo..",
+  "................................",
+  "................................"
+ ]
+}

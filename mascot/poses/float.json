@@ -1,0 +1,41 @@
+{
+ "name": "float",
+ "size": [
+  32,
+  32
+ ],
+ "rows": [
+  "................................",
+  "................................",
+  "................o...............",
+  "...............ofo..............",
+  "..............ohffo.............",
+  "..............ofFfo.............",
+  "...............oFo..............",
+  "..........oooooodoooooo.........",
+  ".........othhhhhhhhhhtCo........",
+  ".........ottttttttttttCCo.......",
+  ".........ottttttttttttCCo.......",
+  ".........ohcccccccccccCCo.......",
+  ".........ohcccccccccccfFo.......",
+  ".........ohcchoccchoccCCo.......",
+  ".........ohccoocccooccCCo.s.....",
+  ".....s...ohcccccccccccCCo..s....",
+  "....s....ohcpccoooccpcCCo..s....",
+  "....s....ohcccccocccccCCo.......",
+  "......oooohcccccccccccCCoooo....",
+  ".....orrrrrrrrrrrrrrrrrrrrrro...",
+  "....orrhhhhrrrrrrhhrrrrrhhrrro..",
+  "..ooorrrrhhrrrrrrhhrrrrrhhrrro..",
+  ".ovvvRrrrhhrrrrrrhhrrrrrhhrrRvo.",
+  "owwwwwRRRHHRRRRRRHHRRRRRHHRRwwwo",
+  "owwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo",
+  "owwvwwwwwwwwwwwwwwwwwwvwwwwwwwwo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  ".oWWWWWWWWWWWWWWWWWWWWWWWWWWWWo.",
+  "..oooooooooooooooooooooooooooo..",
+  "................................",
+  "................................"
+ ]
+}

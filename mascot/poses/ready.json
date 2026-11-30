@@ -1,0 +1,41 @@
+{
+ "name": "ready",
+ "size": [
+  32,
+  32
+ ],
+ "rows": [
+  "................o...............",
+  "...............ofo..............",
+  "...............ofo..............",
+  "..............ofFfo.............",
+  ".......o.....ofhFffo.....o......",
+  "......oyo....ofFFFfo....oyo.....",
+  ".....oyo......ofFfo......oyo....",
+  "......o...oooooodoooooo...o.....",
+  ".........othhhhhhhhhhtCo........",
+  ".....o...ottttttttttttCCo..o....",
+  "....oyo..ottttttttttttCCo.oyo...",
+  ".....o...ohcccccccccccCCo..o....",
+  ".........ohcccccccccccfFo.......",
+  ".........ohcchoccchoccCCo.......",
+  ".........ohccoocccooccCCo.......",
+  ".........ohcccccccccccCCo.......",
+  ".........ohcpccoooccpcCCo.......",
+  ".........ohcccccocccccCCo.......",
+  "......oooohcccccccccccCCoooo....",
+  ".....orrrrrrrrrrrrrrrrrrrrrro...",
+  "....orrhhhhrrrrrrhhrrrrrhhrrro..",
+  "..ooorrrrhhrrrrrrhhrrrrrhhrrro..",
+  ".ovvvRrrrhhrrrrrrhhrrrrrhhrrRvo.",
+  "owwwwwRRRHHRRRRRRHHRRRRRHHRRwwwo",
+  "owwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo",
+  "owwwwvwwwwwwwwwwwwwwvwwwwwwwwwwo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  "oWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWo",
+  ".oWWWWWWWWWWWWWWWWWWWWWWWWWWWWo.",
+  "..oooooooooooooooooooooooooooo..",
+  "................................",
+  "................................"
+ ]
+}
