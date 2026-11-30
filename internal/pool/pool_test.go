@@ -425,3 +425,67 @@ func TestSharedHoldSkipsAPoolThatMissed(t *testing.T) {
 		t.Fatalf("a refilled inside the hold: %+v", st)
 	}
 }
+
+func TestSetTarget(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 3})
+	defer p.Close()
+	if err := p.WaitReady(context.Background(), 3); err != nil {
+		t.Fatal(err)
+	}
+	// Lowering destroys the oldest ready items over the new target.
+	p.SetTarget(1)
+	if st := p.Stats(); st.Target != 1 || st.Ready != 1 || f.destroyed != 2 {
+		t.Fatalf("after lowering to 1: %+v, destroyed %d", st, f.destroyed)
+	}
+	if it, ok, _ := p.TryGet(); !ok || it != 3 {
+		t.Fatalf("kept item %d (want the newest, 3)", it)
+	} else {
+		f.Destroy(it)
+	}
+	// Raising refills.
+	p.SetTarget(4)
+	waitFor(t, "refill to 4", func() bool { return p.Stats().Ready == 4 })
+	// 0 empties the pool and keeps it empty.
+	p.SetTarget(0)
+	time.Sleep(20 * time.Millisecond)
+	if st := p.Stats(); st.Ready != 0 || st.Inflight != 0 {
+		t.Fatalf("target 0: %+v", st)
+	}
+	if n := f.liveCount(); n != 0 {
+		t.Fatalf("%d items live at target 0", n)
+	}
+}
+
+func TestSetTargetDropsACreateThatLandsOver(t *testing.T) {
+	f := newFake()
+	f.block = make(chan struct{})
+	p := New[int](f, Config{Target: 1})
+	defer p.Close()
+	waitFor(t, "a create in flight", func() bool { return p.Stats().Inflight == 1 })
+	p.SetTarget(0)
+	close(f.block)
+	waitFor(t, "the create to land", func() bool { return p.Stats().Inflight == 0 })
+	if st := p.Stats(); st.Ready != 0 || f.liveCount() != 0 {
+		t.Fatalf("a create that landed over the target was kept: %+v, live %d", st, f.liveCount())
+	}
+}
+
+func TestOldest(t *testing.T) {
+	f := newFake()
+	p := New[int](f, Config{Target: 2})
+	defer p.Close()
+	if d := p.Oldest(); d != 0 && p.Stats().Ready == 0 {
+		t.Fatalf("empty pool: oldest %v", d)
+	}
+	_ = p.WaitReady(context.Background(), 2)
+	time.Sleep(30 * time.Millisecond)
+	if d := p.Oldest(); d < 30*time.Millisecond {
+		t.Fatalf("oldest %v, want at least 30 ms", d)
+	}
+	it, _, _ := p.TryGet()
+	f.Destroy(it)
+	if d := p.Oldest(); d < 30*time.Millisecond || d > time.Second {
+		t.Fatalf("after a claim the second item is oldest: %v", d)
+	}
+}

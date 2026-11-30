@@ -818,3 +818,151 @@ func TestSnapshotRefusesTheDefaultTemplateName(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAutoRaisesOnMissesUpToTheCeiling(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	l.delay = 30 * time.Millisecond
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 3, Idle: time.Hour, Forget: time.Hour}})
+	defer s.Close()
+	ctx := context.Background()
+	// The first create of a template makes its pool and misses.
+	sess, err := s.Create(ctx, "alt", ModeAuto)
+	if err != nil || sess.Source != SourceRestore {
+		t.Fatalf("%+v %v", sess, err)
+	}
+	if st := s.PoolsStats()["alt"]; st.Target != 1 || st.Misses != 1 {
+		t.Fatalf("after one miss: %+v", st)
+	}
+	waitFor(t, "alt's pool filled", func() bool { return s.PoolsStats()["alt"].Ready == 1 })
+	// A burst of 5 at once: one hit, then misses, each raising the target,
+	// up to the ceiling of 3.
+	burst(t, s, "alt", 5)
+	st := s.PoolsStats()["alt"]
+	if st.Hits != 1 || st.Misses != 5 || st.Target != 3 {
+		t.Fatalf("after a burst of 5: %+v, want 1 hit, 4 more misses and the ceiling 3", st)
+	}
+	waitFor(t, "alt's pool refilled to 3", func() bool { return s.PoolsStats()["alt"].Ready == 3 })
+}
+
+func TestAutoLowersIdlePoolsToTheirFloor(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, Auto: &Auto{Max: 3, Idle: 150 * time.Millisecond, Forget: time.Hour, Total: 6}})
+	defer s.Close()
+	for _, tmpl := range []string{"base", "alt"} { // misses raise both to 3
+		burst(t, s, tmpl, 5)
+	}
+	// Right after the bursts no pool VM is old enough to lower a target.
+	if st := s.PoolsStats(); st["base"].Target != 3 || st["alt"].Target != 3 {
+		t.Fatalf("after the bursts: %+v, want both targets at 3", st)
+	}
+	waitFor(t, "base and alt filled", func() bool {
+		st := s.PoolsStats()
+		return st["base"].Created >= 3 && st["alt"].Created >= 3
+	})
+	// No claims: each unclaimed VM lowers its pool by one, down to the floor:
+	// -pool 1 for base, 0 for alt.
+	waitFor(t, "idle decay to the floors", func() bool {
+		st := s.PoolsStats()
+		return st["base"].Target == 1 && st["alt"].Target == 0 && st["base"].Ready == 1 && st["alt"].Ready == 0
+	})
+	time.Sleep(400 * time.Millisecond)
+	if st := s.PoolsStats(); st["base"].Target != 1 {
+		t.Fatalf("base fell below its floor: %+v", st["base"])
+	}
+	if n := l.live.Load(); n != 1 {
+		t.Fatalf("%d machines live, want base's 1", n)
+	}
+}
+
+func TestAutoForgetsUnusedTemplates(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 2, Idle: time.Hour, Forget: 200 * time.Millisecond}})
+	defer s.Close()
+	sess, err := s.Create(context.Background(), "alt", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Destroy(sess.ID)
+	waitFor(t, "alt's pool filled", func() bool { return s.PoolsStats()["alt"].Ready == 1 })
+	waitFor(t, "alt forgotten", func() bool { st := s.PoolsStats()["alt"]; return st.Target == 0 && st.Ready == 0 })
+}
+
+// preparingLauncher records working sets on demand, as warmpoold does
+// with -prefetch; Prepare waits for gate.
+type preparingLauncher struct {
+	*fakeLauncher
+	gate     chan struct{}
+	prepared atomic.Int32
+}
+
+func (l *preparingLauncher) Prepare(ctx context.Context, template string) error {
+	select {
+	case <-l.gate:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	l.prepared.Add(1)
+	return nil
+}
+
+func TestAutoPreparesATemplateBeforeItsPoolFills(t *testing.T) {
+	l := &preparingLauncher{fakeLauncher: newLauncher(), gate: make(chan struct{})}
+	l.templates["alt"] = true
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 2, Idle: time.Hour, Forget: time.Hour}})
+	defer s.Close()
+	ctx := context.Background()
+	for range 2 {
+		if _, err := s.Create(ctx, "alt", ModeAuto); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if st := s.PoolsStats()["alt"]; st.Target != 0 || st.Ready+st.Inflight != 0 {
+		t.Fatalf("the pool filled before its template was prepared: %+v", st)
+	}
+	close(l.gate)
+	waitFor(t, "the pool filled after Prepare", func() bool { return s.PoolsStats()["alt"].Ready == 2 })
+	if n := l.prepared.Load(); n != 1 {
+		t.Fatalf("Prepare ran %d times, want once", n)
+	}
+}
+
+// burst makes n auto-mode creates of template at once, then destroys them.
+func burst(t *testing.T, s *Service, template string, n int) {
+	t.Helper()
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sess, err := s.Create(context.Background(), template, ModeAuto)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = s.Destroy(sess.ID)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func TestAutoTotalCapsAllPools(t *testing.T) {
+	l := newLauncher()
+	l.templates["a"], l.templates["b"] = true, true
+	s := New(l, Config{DefaultTemplate: "base", Auto: &Auto{Max: 3, Idle: time.Hour, Forget: time.Hour, Total: 4}})
+	defer s.Close()
+	burst(t, s, "a", 5)
+	burst(t, s, "b", 5)
+	st := s.PoolsStats()
+	if st["a"].Target != 3 || st["b"].Target != 1 {
+		t.Fatalf("targets a %d, b %d; want 3 and 1 (Total 4)", st["a"].Target, st["b"].Target)
+	}
+}
