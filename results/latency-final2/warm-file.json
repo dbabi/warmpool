@@ -1,0 +1,116 @@
+{
+  "files": [
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-0.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-1.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-2.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-3.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-4.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-5.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-6.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-7.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-8.csv",
+    "/Volumes/workplace/warmpool/results/latency-final2/warm-file/chunk-9.csv"
+  ],
+  "n": 100,
+  "summary": {
+    "create_ms": {
+      "n": 100,
+      "min_ms": 209.644,
+      "p50_ms": 352.799,
+      "p90_ms": 504.052,
+      "p99_ms": 867.107,
+      "max_ms": 1321.815,
+      "mean_ms": 384.94580999
+    },
+    "destroy_ms": {
+      "n": 100,
+      "min_ms": 4.253,
+      "p50_ms": 11.184,
+      "p90_ms": 22.426,
+      "p99_ms": 132.618,
+      "max_ms": 156.593,
+      "mean_ms": 16.956479990000005
+    },
+    "first_exec_ms": {
+      "n": 100,
+      "min_ms": 93.709,
+      "p50_ms": 152.909,
+      "p90_ms": 208.434,
+      "p99_ms": 308.152,
+      "max_ms": 550.419,
+      "mean_ms": 163.69052997000003
+    },
+    "phase_init_ms": {
+      "n": 100,
+      "min_ms": 208.304,
+      "p50_ms": 348.609,
+      "p90_ms": 501.08,
+      "p99_ms": 841.61,
+      "max_ms": 1311.285,
+      "mean_ms": 380.65557999000004
+    },
+    "phase_jail_ms": {
+      "n": 100,
+      "min_ms": 1.038,
+      "p50_ms": 1.784,
+      "p90_ms": 3.825,
+      "p99_ms": 6.186,
+      "max_ms": 10.051,
+      "mean_ms": 2.183529970000001
+    },
+    "phase_load_ms": {
+      "n": 100,
+      "min_ms": 4.581,
+      "p50_ms": 10.748,
+      "p90_ms": 24.738,
+      "p99_ms": 70.475,
+      "max_ms": 114.514,
+      "mean_ms": 15.020260000000002
+    },
+    "phase_netns_ms": {
+      "n": 100,
+      "min_ms": 3.702,
+      "p50_ms": 7.602,
+      "p90_ms": 17.303,
+      "p99_ms": 63.569,
+      "max_ms": 67.236,
+      "mean_ms": 10.64487998
+    },
+    "phase_resume_ms": {
+      "n": 100,
+      "min_ms": 0.853,
+      "p50_ms": 1.957,
+      "p90_ms": 7.247,
+      "p99_ms": 18.89,
+      "max_ms": 22.217,
+      "mean_ms": 3.3345099600000014
+    },
+    "phase_spawn_ms": {
+      "n": 100,
+      "min_ms": 8.785,
+      "p50_ms": 15.652,
+      "p90_ms": 36.579,
+      "p99_ms": 66.577,
+      "max_ms": 74.86,
+      "mean_ms": 20.245849990000004
+    },
+    "ready_to_first_exec_ms": {
+      "n": 100,
+      "min_ms": 303.353,
+      "p50_ms": 515.437,
+      "p90_ms": 692.485,
+      "p99_ms": 1417.526,
+      "max_ms": 1456.406,
+      "mean_ms": 548.6363999599998
+    },
+    "server_create_ms": {
+      "n": 100,
+      "min_ms": 209.291,
+      "p50_ms": 352.401,
+      "p90_ms": 503.05,
+      "p99_ms": 859.807,
+      "max_ms": 1320.208,
+      "mean_ms": 383.99741999
+    }
+  }
+}
