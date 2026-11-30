@@ -7,7 +7,8 @@ A single Go daemon (`warmpoold`) does the following:
 
 - builds a base template once: cold-boots the guest, waits for its agent, snapshots it, and
   records the pages a session touches first
-- keeps a warm pool of microVMs restored from that snapshot and paused
+- keeps a warm pool of microVMs restored from that snapshot, prewarmed, and either paused
+  or running idle
 - gives each session its own jail (chroot, uid, cgroup), network namespace and reflink
   copy-on-write rootfs
 - serves guest memory through its own userfaultfd handler (or Firecracker's File backend,
@@ -35,21 +36,96 @@ curl -s --unix-socket $S -XDELETE http://localhost/v1/sessions/$id
 
 ## Results
 
-NUMBERS_GO_HERE
+Measured on an Apple M5 Pro (macOS 26.7.3), inside a Lima `vz` VM with **nested KVM** (4 vCPUs,
+6 GiB, Ubuntu 24.04, kernel 6.8), with Firecracker v1.18.0 and the Firecracker CI guest
+kernel 6.1. Guests have 1 vCPU and 256 MiB. **Ready → first exec** is the time from the
+client's `POST /v1/sessions` until the result of the first `exec ["true"]` comes back,
+through the real API. n = 100 per row. Rows ran as interleaved round-robin chunks of 10,
+so all of them saw the same host load (Mac load average 26-46). The VM did not crash
+during this run. Raw data: [`results/latency-final2/`](results/latency-final2/).
+
+| path | ready → first exec p50 | p90 | p99 | create p50 | first exec p50 |
+|---|---|---|---|---|---|
+| cold boot (kernel → agent) | 2583 ms | 3248 ms | 4048 ms | 2512 ms | 59 ms |
+| restore on demand, Firecracker File backend | 409 ms | 530 ms | 686 ms | 236 ms | 173 ms |
+| restore on demand, uffd + working-set prefetch | 210 ms | 278 ms | 375 ms | 102 ms | 104 ms |
+| warm pool, File backend (paused) | 515 ms | 692 ms | 1418 ms | 353 ms | 153 ms |
+| warm pool, uffd + prefetch + prewarm (paused) | 274 ms | 449 ms | 600 ms | 143 ms | 126 ms |
+| **warm pool, uffd + prefetch + prewarm, running pool, refill hold** | **61 ms** | **90 ms** | **119 ms** | 20 ms | 39 ms |
+
+The best configuration (`warmpoold -backend uffd -prefetch -prewarm -pool-running
+-refill-delay 500ms`) gets a session to its first exec **42x faster than a cold boot at
+p50 and 34x at p99**.
+
+**Isolation** (8 concurrent sessions, [`results/isolation/`](results/isolation/)): 8 of 8
+checks pass. No session finds another's files or tmpfs contents, or sees another's
+processes. A connection to 172.16.0.2:8080 in each session reaches only its own listener,
+even though every guest has that same IP. Nothing outside a session's netns is reachable.
+/dev/urandom output and kernel UUIDs differ across all clones. Each session has its own
+pid, uid, netns, cgroup and rootfs inode. Teardown leaves no jail, netns, cgroup or process
+behind.
+
+### What each step bought, and how it was found
+
+1. **Snapshot restore instead of booting** (2.6 s → 0.41 s). Restoring is cheap: jail
+   2 ms, netns 5-7 ms, jailer and Firecracker spawn 12-16 ms, snapshot load 7-15 ms. What
+   is left is the guest touching memory after resume.
+2. **userfaultfd with working-set prefetch** (0.41 → 0.21 s). Plain uffd *lost* to the
+   File backend under nesting: 1.6 s vs 0.75 s
+   ([`results/latency-2026-11-29/`](results/latency-2026-11-29/)). Each fault is a round
+   trip to a userspace thread on a contended L1, while File-backend faults stay in the
+   kernel. Prefetching the ~2,000 pages recorded at template build time removes all but
+   ~12 uffd faults per claim.
+3. **Prewarm pool VMs.** KVM tracepoints showed what remained: KVM maps each page into
+   the guest's stage-2 tables on first touch, about 1,650 exits per claim, even when uffd
+   has already placed the page. Under nesting each exit costs ~100 µs. Prewarm resumes
+   each restored pool VM, runs the warm-up commands, and pauses it, so those exits happen
+   before the claim. Claim + first exec went from 1,654 to 74 stage-2 faults
+   ([`results/kvm-exits/`](results/kvm-exits/)).
+4. **Keep pool VMs running, not paused.** A VM that sat paused for 2 s or more spent
+   103-190 ms in its first agent call; one claimed after 0.2 s spent 63-69 ms. The guest
+   wakes to a clock that jumped and replays its deferred timer work: 2.5x the exits to
+   Firecracker userspace, 2.7x the MMIO exits. An idle running guest does that work while
+   it waits: init 8-25 ms regardless of wait
+   ([`results/pause-age-2026-11-30/`](results/pause-age-2026-11-30/)).
+5. **Hold refills briefly after a claim.** With prewarm on, a refill runs guest code,
+   which competes with the claimed VM. Holding refills for 500 ms brought the first exec
+   back from 63-99 ms to 46-60 ms
+   ([`results/prewarm-refill-hold-2026-11-30/`](results/prewarm-refill-hold-2026-11-30/)).
+
+Ideas that did not work are kept with their data. A refill hold without prewarm changed
+nothing (v2). Settling the guest before the snapshot and best-of-N template selection
+were both reverted ([`results/variance-2026-11-30/`](results/variance-2026-11-30/)).
+
+### Caveats
+
+- **Nested virtualization inflates every number.** Exits cost ~100 µs here and
+  microseconds on bare metal. The ordering of the paths should hold; the absolute numbers
+  are upper bounds. The bare-metal x86 runs are listed in [STATUS.md](STATUS.md).
+- **Paused warm pools are bimodal per daemon run** (~75 ms or ~145-185 ms;
+  [`results/variance-2026-11-30/`](results/variance-2026-11-30/)). The running pool (row
+  6) is what removes it.
+- **macOS Hypervisor.framework aborts the Lima VM under sustained nested-KVM load**
+  (`VcpuStateManager::set_pstate` assertion). This happened 7 times during the first
+  matrix; it hits other nested VMs on this Mac too
+  ([`results/hvf-crash/`](results/hvf-crash/)). The bench harness detects it, restarts
+  the VM and reruns the lost chunk.
 
 ## How it works
 
 ```
 POST /v1/sessions
    │
-   ├─ pool hit ──► resume paused VM ─► init (clock + 64 B entropy) ─► session
+   ├─ pool hit ──► (resume if paused) ─► init (clock + 64 B entropy) ─► session
    │                 ▲
-   │   pool refill: reflink rootfs ─► netns + tap0 ─► jailer+firecracker ─► snapshot/load (paused)
-   │                                                                          │
-   │                                     uffd handler ◄── uffd fd + regions ──┘
-   │                                     (prefetch recorded working set, then serve faults:
-   │                                      UFFDIO_COPY from the shared mmap of the memory
-   │                                      file, UFFDIO_ZEROPAGE for zero pages)
+   │   pool refill (held 500 ms after a hit):
+   │     reflink rootfs ─► netns + tap0 ─► jailer+firecracker ─► snapshot/load
+   │       ─► prewarm: resume, run warm-up execs (maps stage-2 pages) ─► pause, or keep running idle
+   │                                                    │
+   │              uffd handler ◄── uffd fd + regions ───┘
+   │              (prefetch the recorded working set, then serve faults:
+   │               UFFDIO_COPY from a shared mmap of the memory file,
+   │               UFFDIO_ZEROPAGE for zero pages)
    └─ miss ──► the same restore path, on the request
 ```
 
