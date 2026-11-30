@@ -1,0 +1,29 @@
+name: Task
+description: Planned work, a measurement to run, a chore or a docs change.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Why
+      description: What is missing or what prompted this.
+    validations: {required: true}
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A checklist of what is true when the task is done.
+      value: |
+        - [ ]
+    validations: {required: true}
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit you looked at.
+    validations: {required: true}
+  - type: input
+    id: proof
+    attributes:
+      label: Proof
+      description: The test, benchmark or command that shows it is done, and where its output goes (results/ path or CI run).
+    validations: {required: true}

@@ -1,0 +1,34 @@
+name: Bug
+description: Something warmpool does wrong.
+labels: ["type/bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The behaviour, with file:line references at a commit where you can.
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should happen instead.
+    validations: {required: true}
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit you ran or read.
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: Commands, warmpoold flags, host (bare metal or nested, CPU, kernel). Paste output, not screenshots.
+      render: shell
+    validations: {required: true}
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Who or what breaks, and how badly. A leak, a hang, wrong numbers, an isolation gap?
