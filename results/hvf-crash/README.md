@@ -21,7 +21,7 @@ Host: Mac17,9 (Apple M5 Pro), macOS 26.7.3 (25G342), Virtualization.framework 25
 | 18:48:41 | warmpool (restart) | `hv_vm_create` asserted in `GuestHypervisorSpaceManager::create` (`deallocate_host_space`); a second start worked |
 | 18:49:40 | another workflow's nested VM | unknown (not ours) |
 | 18:50:38 | warmpool | about 50 s after restart: template build, then cold-boot benchmark |
-| 18:51:25 | agent-identity-sandbox (another workflow) | unknown (not ours) |
+| 18:51:25 | another workflow's nested VM | unknown (not ours) |
 | 18:53:21 | another workflow's nested VM | unknown (not ours) |
 | 19:04:18 | warmpool | `hvf-stress.sh`, guests with `arm64.nobti arm64.nopauth`, 3 rounds (~20 s) |
 
@@ -43,4 +43,4 @@ in 2,200 benchmark sessions.
 **Effect on this project.** The benchmarks run in short chunks. `scripts/bench-matrix.sh`
 detects a dead VM (it watches Lima's log for "no longer live" and kills the stuck ssh
 within 5 s), restarts it and reruns the lost chunk, and counts crashes in the results.
-The owner's x86 PC (real KVM) is the place for long runs.
+A bare-metal x86 host (real KVM) is the place for long runs.

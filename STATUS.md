@@ -42,7 +42,7 @@ Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub r
 - The shared Mac's load (1-minute load 20-90 during runs) sets the p99 tails. Rows are
   compared only within one interleaved run.
 
-## For the owner's x86 PC (bare-metal KVM, no nesting)
+## On a bare-metal x86 host (real KVM, no nesting)
 1. `scripts/setup-host.sh` with the x86_64 Firecracker release in
    `/opt/warmpool/release-v1.18.0-x86_64` (it picks the `uname -m` build) and the x86_64 CI
    kernel at `/opt/warmpool/vmlinux` (or set FC_DIR and KERNEL).
@@ -54,7 +54,7 @@ Updated 2026-11-30 MST. v0 is done. Nothing is published: no remote, no GitHub r
 4. A long stress run, to confirm the crash is Mac-only.
 
 ## Next
-- Egress through brokers like agent-gateway's (today guests have no egress at all).
+- Egress through brokers like [agent-gateway](https://github.com/dbabi/agent-gateway)'s (today guests have no egress at all).
 - Memory deduplication (uffd already shares the template's page cache and maps zero pages;
   next: KSM or shared read-only mappings for running pools).
 - A scheduler across hosts and templates.

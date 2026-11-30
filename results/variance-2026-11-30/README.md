@@ -34,5 +34,5 @@ Findings:
 
 The cause is open. The leading suspects are L1 scheduling interactions: 4 L1 vCPUs shared
 by the claimed VM's vCPU thread, the paused pool VMs' uffd handlers and warmpoold, on a
-Mac at load 20-40. Next step on the x86 box: repeat with vCPU-thread pinning and
+Mac at load 20-40. Next step on a bare-metal x86 host: repeat with vCPU-thread pinning and
 `perf sched`, without nesting.
