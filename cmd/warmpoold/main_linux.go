@@ -26,6 +26,10 @@ func main() {
 	var (
 		sock     = flag.String("socket", "/run/warmpool/warmpool.sock", "Unix socket for the API (mode 0600)")
 		tcp      = flag.String("listen", "", "optional extra TCP listener, loopback only (e.g. 127.0.0.1:18150)")
+		tlsAddr  = flag.String("listen-tls", "", "optional mutual-TLS listener for a scheduler: a private IP:port, never 0.0.0.0 or loopback (DECISIONS.md, \"Several hosts\")")
+		tlsCert  = flag.String("tls-cert", "", "-listen-tls: this host's certificate (PEM)")
+		tlsKey   = flag.String("tls-key", "", "-listen-tls: its key (PEM)")
+		tlsCA    = flag.String("tls-client-ca", "", "-listen-tls: the CA whose client certificates are accepted (PEM); it must sign nothing but the scheduler's")
 		state    = flag.String("state", "/srv/warmpool/state", "state dir on a reflink-capable filesystem")
 		fcBin    = flag.String("firecracker", "/srv/warmpool/bin/firecracker", "firecracker binary")
 		jailer   = flag.String("jailer", "/srv/warmpool/bin/jailer", "jailer binary")
@@ -93,6 +97,14 @@ func main() {
 	if *tcp != "" {
 		if err := api.CheckLoopback(*tcp); err != nil {
 			log.Fatal(err)
+		}
+	}
+	if *tlsAddr != "" {
+		if err := api.CheckPrivate(*tlsAddr); err != nil {
+			log.Fatal(err)
+		}
+		if *tlsCert == "" || *tlsKey == "" || *tlsCA == "" {
+			log.Fatal("-listen-tls needs -tls-cert, -tls-key and -tls-client-ca")
 		}
 	}
 	lock, err := lockHost(hostLock)
@@ -179,9 +191,20 @@ func main() {
 		}
 		ls = append(ls, tl)
 	}
+	var tlsHosts []string
+	if *tlsAddr != "" {
+		ml, err := api.ListenMTLS(*tlsAddr, *tlsCert, *tlsKey, *tlsCA)
+		if err != nil {
+			log.Fatal(err)
+		}
+		ls = append(ls, ml)
+		host, _, _ := net.SplitHostPort(*tlsAddr)
+		tlsHosts = append(tlsHosts, host)
+		log.Printf("serving on tls:%s (client certificates from %s only)", ml.Addr(), *tlsCA)
+	}
 	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize, Pools: pools, Auto: autoCfg,
 		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess, MaxVMs: budget, AdmitWait: *admitW})
-	h := api.Handler(svc, func() any { return m.Templates() })
+	h := api.Handler(svc, func() any { return m.Templates() }, tlsHosts...)
 	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
 	for name, n := range pools {
 		log.Printf("pool %d for template %s", n, name)
