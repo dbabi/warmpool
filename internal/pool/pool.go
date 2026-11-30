@@ -209,9 +209,10 @@ func (p *Pool[T]) TryGet() (item T, ok bool, err error) {
 	// every hit would let steady claims drain the pool.
 	now := time.Now()
 	if sh := p.cfg.Shared; sh != nil {
-		p.exempt = len(p.ready) == 0
+		emptied := len(p.ready) == 0
+		p.exempt = emptied
 		p.mu.Unlock()
-		if !p.exempt {
+		if !emptied {
 			sh.arm(now)
 		}
 		p.kick()
