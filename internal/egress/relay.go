@@ -136,13 +136,15 @@ type Session struct {
 	cancel context.CancelFunc
 	bucket *bucket
 
-	mu      sync.Mutex
-	closed  bool
-	lns     []net.Listener
-	open    [2]int
-	conns   map[net.Conn]struct{} // every tracked socket, guest and gateway side
-	lastLog time.Time
-	wg      sync.WaitGroup
+	mu        sync.Mutex
+	closed    bool
+	lns       []net.Listener
+	open      [2]int
+	conns     map[net.Conn]struct{} // every tracked socket, guest and gateway side
+	lastLog   time.Time             // last refusal line
+	skipped   int                   // refusals left out of the log since then
+	lastAlert time.Time             // last ALERT line: a limiter of its own, so refusals cannot hide one
+	wg        sync.WaitGroup
 }
 
 // NewSession returns the relay for session name.
@@ -434,17 +436,33 @@ func answer(c net.Conn, resp []byte) int64 {
 // note logs a refusal at most once per session per logEvery: a guest that
 // is refused in a loop must not fill warmpoold's log.
 func (s *Session) note(reason string) {
-	s.alert("refused a connection: " + reason)
-}
-
-func (s *Session) alert(msg string) {
 	s.mu.Lock()
 	now := s.r.now()
 	if !s.lastLog.IsZero() && now.Sub(s.lastLog) < logEvery {
+		s.skipped++
 		s.mu.Unlock()
 		return
 	}
-	s.lastLog = now
+	n := s.skipped
+	s.lastLog, s.skipped = now, 0
+	s.mu.Unlock()
+	if n > 0 {
+		log.Printf("egress %s: refused a connection: %s (%d more refusals not logged in the last %v)", s.name, reason, n, logEvery)
+		return
+	}
+	log.Printf("egress %s: refused a connection: %s", s.name, reason)
+}
+
+// alert logs a sign of a compromised gateway, at most once per logEvery
+// per session, on a limiter that refusals do not share.
+func (s *Session) alert(msg string) {
+	s.mu.Lock()
+	now := s.r.now()
+	if !s.lastAlert.IsZero() && now.Sub(s.lastAlert) < logEvery {
+		s.mu.Unlock()
+		return
+	}
+	s.lastAlert = now
 	s.mu.Unlock()
 	log.Printf("egress %s: %s", s.name, msg)
 }
