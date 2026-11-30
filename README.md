@@ -40,29 +40,38 @@ Measured on an Apple M5 Pro (macOS 26.7.3), inside a Lima `vz` VM with **nested 
 6 GiB, Ubuntu 24.04, kernel 6.8), with Firecracker v1.18.0 and the Firecracker CI guest
 kernel 6.1. Guests have 1 vCPU and 256 MiB. **Ready → first exec** is the time from the
 client's `POST /v1/sessions` until the result of the first `exec ["true"]` comes back,
-through the real API. n = 100 per row. Rows ran as interleaved round-robin chunks of 10,
-so all of them saw the same host load (Mac load average 26-46). The VM did not crash
-during this run. Raw data: [`results/latency-final2/`](results/latency-final2/).
+through the real API. n = 100 per row and run. Rows ran as interleaved round-robin chunks of
+10, so every row saw the same host load. Neither run had a VM crash.
 
-| path | ready → first exec p50 | p90 | p99 | create p50 | first exec p50 |
+- **v0**: the shipped code (commit d0c2a3f), [`results/latency-v0/`](results/latency-v0/).
+  The Mac's 1-minute load was 25-91 at chunk start, median 42. It climbed to 50-90 in rounds
+  4-8, which is where cold boot and restore have their tails.
+- **earlier**: the same configurations one review round earlier,
+  [`results/latency-final2/`](results/latency-final2/). 1-minute load 20-86, median 36.
+
+| path | v0 p50 | v0 p90 | v0 p99 | earlier p50 | earlier p99 |
 |---|---|---|---|---|---|
-| cold boot (kernel → agent) | 2583 ms | 3248 ms | 4048 ms | 2512 ms | 59 ms |
-| restore on demand, Firecracker File backend | 409 ms | 530 ms | 686 ms | 236 ms | 173 ms |
-| restore on demand, uffd + working-set prefetch | 210 ms | 278 ms | 375 ms | 102 ms | 104 ms |
-| warm pool, File backend (paused) | 515 ms | 692 ms | 1418 ms | 353 ms | 153 ms |
-| warm pool, uffd + prefetch + prewarm (paused) | 274 ms | 449 ms | 600 ms | 143 ms | 126 ms |
-| **warm pool, uffd + prefetch + prewarm, running pool, refill hold** | **61 ms** | **90 ms** | **119 ms** | 20 ms | 39 ms |
+| cold boot (kernel → agent) | 2726 ms | 5358 ms | 6331 ms | 2583 ms | 4048 ms |
+| restore on demand, Firecracker File backend | 445 ms | 1155 ms | 1874 ms | 409 ms | 686 ms |
+| restore on demand, uffd + working-set prefetch | 236 ms | 517 ms | 715 ms | 210 ms | 375 ms |
+| warm pool, File backend (paused) | 598 ms | 1237 ms | 1481 ms | 515 ms | 1418 ms |
+| warm pool, uffd + prefetch + prewarm (paused) | 90 ms | 251 ms | 532 ms | 274 ms | 600 ms |
+| **warm pool, uffd + prefetch + prewarm, running pool, refill hold** | **57 ms** | **146 ms** | **612 ms** | **61 ms** | **119 ms** |
 
 The best configuration (`warmpoold -backend uffd -prefetch -prewarm -pool-running
--refill-delay 500ms`) gets a session to its first exec **42x faster than a cold boot at
-p50 and 34x at p99**.
+-refill-delay 500ms`) gets a session to its first exec **about 45x faster than a cold boot at
+p50** (57 vs 2,726 ms in v0, 61 vs 2,583 ms earlier). At p99 the factor is 10x in v0
+(612 vs 6,331 ms, set by two outliers of 612 and 756 ms in rounds 5 and 7) and 34x earlier
+(119 vs 4,048 ms). The paused pool is bimodal from run to run (90 vs 274 ms p50 here; see
+caveats). The running pool is not.
 
-**Isolation** (8 concurrent sessions, [`results/isolation/`](results/isolation/)): 8 of 8
-checks pass. No session finds another's files or tmpfs contents, or sees another's
-processes. A connection to 172.16.0.2:8080 in each session reaches only its own listener,
-even though every guest has that same IP. Nothing outside a session's netns is reachable.
-/dev/urandom output and kernel UUIDs differ across all clones. Each session has its own
-pid, uid, netns, cgroup and rootfs inode. Teardown leaves no jail, netns, cgroup or process
+**Isolation** (8 concurrent sessions, on the v0 binary,
+[`results/isolation/2026-11-30-n8-final.txt`](results/isolation/)): 8 of 8 checks pass. No
+session finds another's files or tmpfs contents, or sees another's processes. A connection
+to 172.16.0.2:8080 in each session reaches only its own listener, even though every guest has
+that same IP. Nothing outside a session's netns is reachable. /dev/urandom output and kernel
+UUIDs differ across all clones. Each session has its own pid, uid and gid (read from
+/proc), netns, cgroup and rootfs inode. Teardown leaves no jail, netns, cgroup or process
 behind.
 
 ### What each step bought, and how it was found
