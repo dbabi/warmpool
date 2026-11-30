@@ -1077,3 +1077,23 @@ func TestPoolsYieldToWaitingCreates(t *testing.T) {
 		t.Fatalf("the pool refilled with the VM a create was waiting for: %+v", st)
 	}
 }
+
+func TestCloseEndsAWaitForAPlace(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", MaxSessions: 1, AdmitWait: time.Hour})
+	if _, err := s.Create(context.Background(), "", ModeCold); err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { _, err := s.Create(context.Background(), "", ModeCold); errc <- err }()
+	waitFor(t, "a create waiting for a place", s.places.waiting)
+	go s.Close()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrShuttingDown) {
+			t.Fatalf("got %v, want ErrShuttingDown", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not end the wait")
+	}
+}

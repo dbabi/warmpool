@@ -526,8 +526,12 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 	}
 	start := time.Now()
 	deadline := start.Add(s.cfg.AdmitWait)
-	if err := s.places.take(ctx, deadline, nil); err != nil {
-		return nil, s.admitErr(err)
+	// The wait for a place ends with Close too.
+	actx, acancel := context.WithCancel(ctx)
+	defer acancel()
+	defer context.AfterFunc(s.ctx, acancel)()
+	if err := s.places.take(actx, deadline, nil); err != nil {
+		return nil, s.shutdownErr(s.admitErr(err))
 	}
 	placeHeld := true
 	defer func() {
