@@ -15,6 +15,21 @@ through squash-merged pull requests.
 - **README.md has the numbers:** yes.
 
 ## Works (verified)
+- **Pools across templates (#8):** `-pools` gives other templates their own pool, and
+  `-pool-auto` sizes every pool by demand within `-pool-max` and `-pool-total`. All pools
+  share one refill cap and one refill hold. `-max-vms` is one VM budget for sessions and
+  pools; a create first takes another template's idle pool VM, and with `-admit-wait`
+  creates are admitted first come, first served. Every full 503 carries `Retry-After`. On a
+  two-template burst, demand sizing took the second template from 0 to 16 of 20 warm hits
+  (`results/pools-burst-2026-11-30/`). An adversarial review of this code found 15
+  defects, all fixed (#46, #48, #50).
+- **Several hosts (#42):** warmpoold has an opt-in mutual-TLS listener on a private
+  address (`-listen-tls`), and `warmpool-scheduler` places sessions on hosts (warm hits
+  first, then free VMs) and routes by the host in the session id. Unit-tested with fake
+  hosts and a minted CA; not run across real hosts.
+- **Egress (#6), first steps:** the design is decided (`docs/design/egress.md`); tap0 has
+  the same MAC in every netns (W1); `internal/egress`, the relay data path, is built and
+  tested as root in scratch netns but not wired in (W2).
 - Memory per pooled VM is measured (#7, `results/memory-2026-11-30/`): uffd 8.7 MiB of
   private memory per VM, the File backend with a running pool 3.1 MiB at 1.7-1.9x the VMs
   per GiB for ~20 ms more at p50. KSM was measured and removed (DECISIONS.md).
@@ -41,7 +56,9 @@ through squash-merged pull requests.
 - **macOS Hypervisor.framework aborts the Lima VM under nested KVM at high host load**
   (`VcpuStateManager::set_pstate`). It killed this VM 9 times on 2026-11-29 (Mac load
   > 100), 0 times in the next 2,800 benchmark sessions, and 6 times on 2026-11-30 in the
-  #7 runs (Mac load 40-120; `results/memory-2026-11-30/`). It also hits other
+  #7 runs (Mac load 40-120; `results/memory-2026-11-30/`), and 10 times in the #8
+  burst runs, even at a Mac load of about 20: bursts of 8 concurrent creates with prewarm
+  crashed it within minutes (`results/pools-burst-2026-11-30/crashes.log`). It also hits other
   workflows' nested VMs on this Mac. It is a platform bug; the bench harness restarts the
   VM and reruns lost chunks (`results/hvf-crash/`).
 - **Paused warm pools are bimodal per daemon run** (~75 vs ~145-185 ms). The running pool
@@ -61,7 +78,9 @@ through squash-merged pull requests.
 4. A long stress run, to confirm the crash is Mac-only.
 
 ## Next
-- Egress through brokers like [agent-gateway](https://github.com/dbabi/agent-gateway)'s (today guests have no egress at all).
-- Memory per pooled VM on bare metal: whether the File backend's ~20 ms claim cost (#7)
-  shrinks when stage-2 faults are cheap.
-- A scheduler across hosts and templates.
+- Egress (#6), steps W2b-W6: they wait for agent-gateway's admin socket
+  (dbabi/agent-gateway#15) and per-session sockets (#82), audit rotation (#85) and the
+  host's own addresses (#83). Today guests still have no egress.
+- The paused-pool bimodality (#9), once the Lima VM is stable enough for long runs.
+- Needs the owner: a bare-metal x86 host for every number above (#4), and a report of the
+  Hypervisor.framework abort to Apple (#10).
