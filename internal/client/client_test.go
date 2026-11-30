@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dbabi/warmpool/internal/api"
@@ -63,6 +64,12 @@ func TestClientOverUnixSocket(t *testing.T) {
 	}
 	if b, err := c.GetFile(ctx, "x", "/f"); err != nil || len(b) != 2 {
 		t.Fatalf("%v %v", b, err)
+	}
+	if _, err := c.Exec(ctx, "x", service.ExecRequest{Argv: []string{"\xff"}}); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("argv that is not UTF-8 must be refused before it is sent: %v", err)
+	}
+	if _, err := c.Exec(ctx, "x", service.ExecRequest{Argv: []string{"a", "b", "c"}, Env: []string{"X=\xfe"}}); err == nil {
+		t.Fatal("env that is not UTF-8 must be refused")
 	}
 	if err := c.PutFile(ctx, "x", "/f", []byte("a")); err != nil {
 		t.Fatal(err)

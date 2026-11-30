@@ -171,7 +171,10 @@ the `warmpool` cgroup and the default socket.
 **Exec I/O is byte-exact.** Exec stdin, stdout and stderr are JSON strings, which keeps curl
 use simple, but encoding/json silently replaces bytes that are not UTF-8 with U+FFFD. So a
 request can send `stdin_b64` instead of `stdin`, and a request body that is not UTF-8 gets a
-400 instead of silent corruption. A response sends a stream as `stdout_b64` or `stderr_b64`
+400 instead of silent corruption. So does a `\u` escape of a lone surrogate, which
+encoding/json would also decode to U+FFFD, and a files `path` that is not UTF-8: two
+distinct names would otherwise reach the guest as the same one (#11). Path, argv, env and
+dir must be UTF-8; only stdin has an exact form. A response sends a stream as `stdout_b64` or `stderr_b64`
 (base64, exact bytes), with `""` as its text, when the stream is not UTF-8, or when it is over
 64 KiB and its JSON text would be over twice its base64: JSON spends 6 bytes on a control byte
 (`\u0000`), so 8 MiB of NULs would be a 48 MiB string. Other UTF-8 stays text even when
