@@ -266,12 +266,14 @@ check "unreadable template: no chunk runs on an unknown template" [ "$(benches)"
 meta 2026-11-30T06:39:50.582149258Z 9
 
 # build.sh and the templates in its state dir: base, built from a cold boot;
-# coldpy, a client's snapshot of a cold-mode session, which says "boot" too
-# (compact JSON); and py, saved from a session restored from a template.
+# coldpy, a client's snapshot of a cold-mode session (compact JSON); oldpy,
+# one saved before that source existed, which still says "boot"; and py,
+# saved from a session restored from a template.
 tpl=$t/wpstate/templates
-mkdir -p "$tpl/base" "$tpl/coldpy" "$tpl/py"
+mkdir -p "$tpl/base" "$tpl/coldpy" "$tpl/oldpy" "$tpl/py"
 printf '{\n  "name": "base",\n  "source": "boot",\n  "working_set_pages": 9\n}\n' > "$tpl/base/meta.json"
-printf '{"name":"coldpy","source":"boot"}' > "$tpl/coldpy/meta.json"
+printf '{"name":"coldpy","source":"session 0a1d from a cold boot"}' > "$tpl/coldpy/meta.json"
+printf '{"name":"oldpy","source":"boot"}' > "$tpl/oldpy/meta.json"
 printf '{\n  "name": "py",\n  "source": "session 0a1b from base"\n}\n' > "$tpl/py/meta.json"
 build() {
 	rc=0
@@ -289,9 +291,10 @@ check "build.sh: runs" [ "$rc" = 0 ]
 check "build.sh: builds the binaries and the rootfs" has "build-rootfs.sh /opt/warmpool/alpine.tgz" "$st/calls"
 check "build.sh: deletes base, built from a cold boot" [ ! -e "$tpl/base" ]
 check "build.sh: says so" has "removed template base"
-check "build.sh: keeps any other template, also one that says boot" [ -f "$tpl/coldpy/meta.json" ]
+check "build.sh: keeps a cold-mode session's snapshot" [ -f "$tpl/coldpy/meta.json" ]
 check "build.sh: warns that it holds the old agent (compact JSON)" \
-	has "warning: kept template coldpy (source: boot): it holds the old agent and rootfs"
+	has "warning: kept template coldpy (source: session 0a1d from a cold boot): it holds the old agent and rootfs"
+check "build.sh: keeps any other template, also one that says boot" [ -f "$tpl/oldpy/meta.json" ]
 check "build.sh: keeps a template saved from a session" [ -f "$tpl/py/meta.json" ]
 check "build.sh: warns that the kept template holds the old agent" \
 	has "warning: kept template py (source: session 0a1b from base): it holds the old agent and rootfs"
@@ -299,6 +302,9 @@ mkdir "$tpl/base"
 printf '{\n  "name": "base",\n  "source": "session 0a1c from py"\n}\n' > "$tpl/base/meta.json"
 build
 check "build.sh: keeps a base saved from a session" [ -f "$tpl/base/meta.json" ]
+printf '{\n  "name": "base",\n  "source": "session 0a1e from a cold boot"\n}\n' > "$tpl/base/meta.json"
+build
+check "build.sh: keeps a base saved from a cold-mode session" [ -f "$tpl/base/meta.json" ]
 
 [ "$fails" = 0 ] || { echo "$fails failed" >&2; exit 1; }
 echo "all passed"

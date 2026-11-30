@@ -518,7 +518,9 @@ func (mc *Machine) UID() int { return mc.uid }
 // Snapshot pauses the microVM, writes a full snapshot plus a reflink copy of
 // its disk as template name, and resumes it. Memory and disk are captured
 // while the vCPUs are stopped, so they agree.
-func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error) {
+// source goes into meta.json: "boot" for warmpoold's own template build,
+// SessionSource for a client's snapshot of a session.
+func (mc *Machine) Snapshot(ctx context.Context, name, source string) (*Template, error) {
 	m := mc.m
 	if !ValidName(name) {
 		return nil, fmt.Errorf("vm: bad template name %q", name)
@@ -560,11 +562,7 @@ func (mc *Machine) Snapshot(ctx context.Context, name string) (*Template, error)
 		}
 		_ = os.Remove(p) // the template has its own copy
 	}
-	src := "boot"
-	if mc.Template != "" {
-		src = "session " + mc.ID + " from " + mc.Template
-	}
-	t := &Template{Name: name, VCPUs: m.cfg.VCPUs, MemMiB: m.cfg.MemMiB, Created: time.Now().UTC(), Source: src}
+	t := &Template{Name: name, VCPUs: m.cfg.VCPUs, MemMiB: m.cfg.MemMiB, Created: time.Now().UTC(), Source: source}
 	if err := writeJSON(filepath.Join(tmp, "meta.json"), t); err != nil {
 		return nil, err
 	}

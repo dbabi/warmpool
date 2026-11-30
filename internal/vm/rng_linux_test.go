@@ -27,7 +27,7 @@ func TestCloneRNGWithoutInit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Snapshot(ctx, "rngtest"); err != nil {
+	if _, err := b.Snapshot(ctx, "rngtest", "boot"); err != nil {
 		t.Fatal(err)
 	}
 	_ = b.Destroy()

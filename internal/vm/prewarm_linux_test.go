@@ -19,7 +19,7 @@ func TestPrewarmKeepRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Snapshot(ctx, "pwtest"); err != nil {
+	if _, err := b.Snapshot(ctx, "pwtest", "boot"); err != nil {
 		t.Fatal(err)
 	}
 	_ = b.Destroy()

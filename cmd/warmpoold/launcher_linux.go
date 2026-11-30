@@ -38,7 +38,7 @@ func (m machine) Warm(ctx context.Context) error {
 func (m machine) ID() string { return m.Machine.ID }
 
 func (m machine) Snapshot(ctx context.Context, name string) error {
-	_, err := m.Machine.Snapshot(ctx, name)
+	_, err := m.Machine.Snapshot(ctx, name, vm.SessionSource(m.Machine.ID, m.Template))
 	return err
 }
 

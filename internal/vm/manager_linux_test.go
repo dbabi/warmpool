@@ -147,7 +147,7 @@ func TestBootSnapshotRestore(t *testing.T) {
 		t.Fatalf("hostname %q", got)
 	}
 	execOK(t, cold, "sh", "-c", "echo from-template > /root/marker")
-	tpl, err := cold.Snapshot(ctx, "itest")
+	tpl, err := cold.Snapshot(ctx, "itest", "boot")
 	if err != nil {
 		t.Fatal(err)
 	}
