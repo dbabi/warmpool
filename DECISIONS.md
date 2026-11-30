@@ -80,14 +80,52 @@ recorded working set.
 
 **Working-set prefetch.** A template's working set is recorded once: restore, init, a few
 trivial execs, save the faulted page offsets. Later restores copy those pages in right after
-the uffd handshake, concurrently with faults. Warm-pool VMs sit paused, so their prefetch
-finishes before a client claims them. Under nested virt each fault costs about 90 µs, so
-~1,900 faults are about 170 ms that prefetch takes off the claim path.
+the uffd handshake, concurrently with faults. Pool VMs wait before a client claims them, so
+their prefetch has finished by then. Under nested virt each fault costs about 90 µs, so
+~2,000 faults are about 170 ms that prefetch takes off the claim path. With prefetch, about
+12 uffd faults remain per claim (`results/latency-2026-11-29-v2`).
 
-**The warm pool holds restored, paused microVMs.** A claim is Resume plus Init (clock +
-entropy) plus the client's first exec. The pool is generic (`internal/pool`), FIFO (no item
-ages forever), refills with bounded concurrency, backs off exponentially on failures, and is
-used single-shot: a claimed VM is never returned, because a used sandbox is dirty.
+**The warm pool holds restored microVMs, prewarmed, and paused or running.** A claim is
+Resume (if paused) plus Init (clock + entropy) plus the client's first exec. The pool is
+generic (`internal/pool`), FIFO (no item ages forever), refills with bounded concurrency,
+backs off exponentially on failures, and is used single-shot: a claimed VM is never
+returned, because a used sandbox is dirty. The defaults stay conservative (no prewarm,
+paused, no refill hold), so the behaviour matches the plain design. The measured best
+configuration is `-prefetch -prewarm -pool-running -refill-delay 500ms` (README). The
+three entries below explain each flag.
+
+**Prewarm (`-prewarm`).** After prefetch, uffd saw about 12 faults per claim, yet the claim
+still took 150-400 ms. KVM tracepoints (`scripts/trace-faults.sh`) showed why: KVM maps each
+page into the guest's stage-2 tables on first touch, one exit per page, even when the page
+is already in Firecracker's memory. A claim plus first exec made 1,654 such exits, at ~100 µs
+each under nesting. Prewarm resumes each restored pool VM, runs `vm.WarmupCommands` (what
+the working set was recorded with), then pauses it. Those exits happen before the claim, and
+claim plus first exec fell to 74 (`results/kvm-exits/`). Cost: about 0.5 s of guest CPU per
+refill, off the claim path. The warm-up runs only fixed commands, before any client is
+involved. Init still reseeds the RNG and sets the clock at the claim.
+
+**Keep pool VMs running (`-pool-running`).** A pool VM that waited paused for 2 s or more
+took 103-190 ms in its first agent call; one claimed after 0.2 s took 63-69 ms
+(`results/pause-age-2026-11-30`). A resumed guest finds that its clock jumped and runs its
+deferred timer work inside the claim: exits to Firecracker userspace went 22 → 54 and MMIO
+exits 39 → 106 after a 5 s pause. With `-pool-running` the pool VM stays resumed after
+prewarm. It idles in WFI under NO_HZ_IDLE, so its timers fire in real time while it waits,
+and init takes 8-25 ms after any wait. Cost: idle vCPU threads and a few timer wakeups per
+second per pooled VM, instead of zero for a paused one. Its clock is real, so there is no
+jump. `vm.Machine` tracks paused/running so a claim never resumes a running VM.
+
+**Hold refills after a hit (`-refill-delay`).** Without prewarm a refill keeps its vCPUs
+paused, and holding it changed nothing (v2: p50 206 vs 203 ms). With prewarm a refill runs
+guest code right after the claim and competes with the claimed VM: a 500 ms hold brought
+the first exec from 63-99 ms back to 46-60 ms (`results/prewarm-refill-hold-2026-11-30`).
+A miss refills at once, because the pool is empty then.
+
+**Tried and reverted: settling before the snapshot and best-of-N templates.** Paused-pool
+latency is bimodal per daemon run (~75 or ~145-185 ms). Idling the guest 2 s before the
+snapshot, and building 3 candidate templates and keeping the one with the fastest trial
+claims, both left the slow mode in place. Trial claims on a single VM rated every candidate
+the same (`results/variance-2026-11-30`). They were reverted (5f03d3f, 58b658a). The running
+pool does remove the slow mode.
 
 **Fresh entropy and clock on every claim.** All clones of one snapshot wake with the same
 kernel RNG state and the snapshot's wall clock. Init writes 64 random bytes with RNDADDENTROPY
@@ -155,15 +193,18 @@ the next start tries again.
 An early probe showed a 6x guest slowdown that was entirely host contention (load average 75+
 on 18 cores). Every benchmark records the Mac's load average before and after
 (`scripts/bench-matrix.sh`), and results are labeled as nested-virt numbers.
+Configurations are compared only within one run. A run is interleaved round-robin
+chunks of 10 (one chunk per configuration per round), so every configuration sees the same
+mix of host load. Across runs on different days, absolute numbers moved by up to 2x.
 
 **A macOS Hypervisor.framework crash under nested KVM is a platform bug, worked around and
 documented.** The vz VM process aborts with an assertion in
 `HvCore::Hypervisor::VcpuStateManager::set_pstate` (from `handle_exception_exit`) while KVM
-guests run. It hit this VM three times and other workflows' nested VMs too
-(`results/hvf-crash/`). Hypothesis: an L2 exception taken with a PSTATE bit that Apple's
-virtual-EL2 emulation rejects (BTYPE from BTI is the leading suspect). Experiment: boot guests
-with `arm64.nobti arm64.nopauth` and compare crash-free time under the same stress
-(`scripts/hvf-stress.sh`).
+guests run. It killed this VM 9 times, and other workflows' nested VMs too, mostly while the
+Mac's load average was above 100 (`results/hvf-crash/`). Hiding BTI and PAC from the guest
+(`arm64.nobti arm64.nopauth`) did not prevent it, and it also fires with cold boots only, so
+it is not tied to snapshot restore. warmpool cannot fix it; the bench harness detects a dead
+VM within 5 s, restarts it and reruns the lost chunk.
 
 ## 2026-11-30
 

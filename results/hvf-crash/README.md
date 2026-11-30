@@ -33,7 +33,8 @@ rejects; BTYPE (BTI) or PAC state were the first suspects. Hiding both from the 
 help (`stress-nobti.log`).
 
 **Later occurrences.** In the first latency matrix (2026-11-29 19:07-21:00 MST) the VM died
-7 more times (`../latency-2026-11-29/crashes.log`), at intervals as short as 2 minutes when
+6 more times (`../latency-2026-11-29/crashes.log` has 7 "unresponsive" lines; the one at
+03:33Z is a restart I interrupted, not a new crash), at intervals as short as 2 minutes when
 the Mac's load average was above 100. That included chunks that only cold-boot guests
 (pool 0, template already built), so the abort is not specific to snapshot restore. In
 the later matrices (v2, v3, final, final2; Mac load 20-50) the VM did not crash at all

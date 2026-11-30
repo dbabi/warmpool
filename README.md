@@ -106,7 +106,7 @@ were both reverted ([`results/variance-2026-11-30/`](results/variance-2026-11-30
   [`results/variance-2026-11-30/`](results/variance-2026-11-30/)). The running pool (row
   6) is what removes it.
 - **macOS Hypervisor.framework aborts the Lima VM under sustained nested-KVM load**
-  (`VcpuStateManager::set_pstate` assertion). This happened 7 times during the first
+  (`VcpuStateManager::set_pstate` assertion). It killed this VM 6 times during the first
   matrix; it hits other nested VMs on this Mac too
   ([`results/hvf-crash/`](results/hvf-crash/)). The bench harness detects it, restarts
   the VM and reruns the lost chunk.
