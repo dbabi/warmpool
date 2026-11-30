@@ -281,6 +281,9 @@ func TestRefusalPoolFullClosesWithoutAnswer(t *testing.T) {
 	r.Limits = Limits{ProxyConns: 0, APIConns: 0, Rate: 100, Burst: 100}
 	_, addr := serve(t, r, "wp-full", Proxy)
 	c, err := net.Dial("tcp", addr)
+	if errors.Is(err, syscall.ECONNRESET) {
+		return // the RST beat connect() (macOS): closed with no answer
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
