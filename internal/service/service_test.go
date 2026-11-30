@@ -156,6 +156,9 @@ type fakeLauncher struct {
 	// destroyGate, if set, holds every Destroy until it is closed: a slow
 	// teardown.
 	destroyGate chan struct{}
+	// onRestore, if set, runs as a Restore starts; what it returns runs as
+	// it ends.
+	onRestore func() func()
 }
 
 func newLauncher() *fakeLauncher {
@@ -184,6 +187,9 @@ func (l *fakeLauncher) mk() *fakeMachine {
 
 func (l *fakeLauncher) Restore(ctx context.Context, t string, paused bool) (Machine, error) {
 	l.restores.Add(1)
+	if l.onRestore != nil {
+		defer l.onRestore()()
+	}
 	select {
 	case <-time.After(l.delay):
 	case <-ctx.Done():
@@ -261,6 +267,27 @@ func TestEachTemplateClaimsFromItsOwnPool(t *testing.T) {
 	l.templates["other"] = true
 	if sess, err := s.Create(ctx, "other", ModeAuto); err != nil || sess.Source != SourceRestore {
 		t.Fatalf("other: %+v %v", sess, err)
+	}
+}
+
+func TestPoolsShareOneRefillCap(t *testing.T) {
+	l := newLauncher()
+	l.templates["alt"] = true
+	l.delay = 20 * time.Millisecond
+	var cur, peak atomic.Int32
+	l.onRestore = func() func() {
+		n := cur.Add(1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		return func() { cur.Add(-1) }
+	}
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 3, Pools: map[string]int{"alt": 3}, PoolConcurrency: 2})
+	defer s.Close()
+	if err := s.WaitPool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p := peak.Load(); p != 2 {
+		t.Fatalf("restores in flight across two pools peaked at %d, want -pool-concurrency 2", p)
 	}
 }
 

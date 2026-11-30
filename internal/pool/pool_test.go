@@ -338,3 +338,90 @@ func TestEmptyingHitRefillsWhileMissing(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// One fake factory serves both pools, so its peak counts Creates in flight
+// across them.
+func TestSharedCapAcrossPools(t *testing.T) {
+	f := newFake()
+	f.delay = 20 * time.Millisecond
+	sh := NewShared(2, 0)
+	a := New[int](f, Config{Target: 4, Shared: sh})
+	b := New[int](f, Config{Target: 4, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	if err := a.WaitReady(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitReady(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if pk := f.peak.Load(); pk != 2 {
+		t.Fatalf("peak Creates in flight across two pools: %d, want the shared cap of 2", pk)
+	}
+}
+
+func TestSharedHoldAcrossPools(t *testing.T) {
+	f := newFake()
+	sh := NewShared(2, 400*time.Millisecond)
+	a := New[int](f, Config{Target: 2, Shared: sh})
+	b := New[int](f, Config{Target: 2, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	_ = a.WaitReady(context.Background(), 2)
+	_ = b.WaitReady(context.Background(), 2)
+	start := time.Now()
+	// A hit in a arms the hold for both; a hit in b inside it neither
+	// refills b nor extends the hold.
+	ia, hit, _ := a.TryGet()
+	if !hit {
+		t.Fatal("want a hit in a")
+	}
+	f.Destroy(ia)
+	time.Sleep(100 * time.Millisecond)
+	ib, hit, _ := b.TryGet()
+	if !hit {
+		t.Fatal("want a hit in b")
+	}
+	f.Destroy(ib)
+	time.Sleep(50 * time.Millisecond)
+	if sa, sb := a.Stats(), b.Stats(); sa.Created != 2 || sb.Created != 2 || sa.Inflight+sb.Inflight != 0 {
+		t.Fatalf("a refill started inside the shared hold: a %+v, b %+v", sa, sb)
+	}
+	waitFor(t, "both refilled after the hold", func() bool { return a.Stats().Ready == 2 && b.Stats().Ready == 2 })
+	if d := time.Since(start); d > 550*time.Millisecond {
+		t.Fatalf("the hold was extended: full after %v", d)
+	}
+}
+
+func TestSharedHoldSkipsAPoolThatMissed(t *testing.T) {
+	fa, fb := newFake(), newFake()
+	sh := NewShared(2, time.Hour)
+	a := New[int](fa, Config{Target: 2, Shared: sh})
+	b := New[int](fb, Config{Target: 1, Shared: sh})
+	defer a.Close()
+	defer b.Close()
+	_ = a.WaitReady(context.Background(), 2)
+	_ = b.WaitReady(context.Background(), 1)
+	ia, _, _ := a.TryGet() // arms the hour-long hold
+	fa.Destroy(ia)
+	ib, hit, _ := b.TryGet() // empties b: b refills at once
+	if !hit {
+		t.Fatal("want a hit in b")
+	}
+	fb.Destroy(ib)
+	waitFor(t, "b refilled past the hold", func() bool { return b.Stats().Ready == 1 })
+	// Block b's next refill, so the Get after the next hit is a miss.
+	fb.block = make(chan struct{}) // set before the hit; b's lock orders it
+	ib, _, _ = b.TryGet()
+	fb.Destroy(ib)
+	waitFor(t, "b's refill in flight", func() bool { return b.Stats().Inflight == 1 })
+	if _, ok, _ := b.TryGet(); ok {
+		t.Fatal("want a miss in b")
+	}
+	close(fb.block)
+	waitFor(t, "b refilled after its miss", func() bool { return b.Stats().Ready == 1 })
+	time.Sleep(20 * time.Millisecond)
+	if st := a.Stats(); st.Ready != 1 || st.Inflight != 0 {
+		t.Fatalf("a refilled inside the hold: %+v", st)
+	}
+}
