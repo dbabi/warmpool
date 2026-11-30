@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -164,6 +165,12 @@ func (h *Handler) Err() error {
 
 func (h *Handler) run() {
 	defer close(h.done)
+	debug.SetPanicOnFault(true)
+	defer func() {
+		if r := recover(); r != nil {
+			h.err = faultErr(r)
+		}
+	}()
 	start := time.Now()
 	err := h.accept()
 	h.handshake = time.Since(start)
@@ -403,6 +410,12 @@ func (h *Handler) servePage(addr uint64, fault bool) (again bool, err error) {
 
 func (h *Handler) prefetch() {
 	defer h.prefetchWG.Done()
+	debug.SetPanicOnFault(true)
+	defer func() {
+		if r := recover(); r != nil {
+			_ = faultErr(r) // stop prefetching; serve reports the page if the guest touches it
+		}
+	}()
 	for _, off := range h.opts.Prefetch {
 		if h.closing.Load() {
 			return
@@ -419,6 +432,19 @@ func (h *Handler) prefetch() {
 			h.prefetched.Add(1)
 		}
 	}
+}
+
+// faultErr turns a recovered memory fault into an error and re-panics
+// anything else, which is a bug. Reading the shared mapping raises SIGBUS if
+// the memory file shrinks or its storage fails; with debug.SetPanicOnFault
+// that panics the reading goroutine instead of crashing warmpoold and every
+// microVM it serves.
+func faultErr(r any) error {
+	f, ok := r.(interface{ Addr() uintptr })
+	if !ok {
+		panic(r)
+	}
+	return fmt.Errorf("uffd: reading the memory file faulted at %#x (file shrank or storage failed)", f.Addr())
 }
 
 func isZero(b []byte) bool {
