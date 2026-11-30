@@ -31,6 +31,7 @@ func (stubSvc) GetFile(context.Context, string, string) ([]byte, error)        {
 func (stubSvc) Destroy(string) error                                           { return nil }
 func (stubSvc) List() []*service.Session                                       { return nil }
 func (stubSvc) PoolStats() pool.Stats                                          { return pool.Stats{Target: 1, Ready: 1} }
+func (stubSvc) VMs() service.VMStats                                           { return service.VMStats{Budget: 23, Free: 20, Waiting: 1} }
 func (stubSvc) PoolsStats() map[string]pool.Stats {
 	return map[string]pool.Stats{"base": {Target: 1, Ready: 1}, "alt": {Target: 2, Ready: 1}}
 }
@@ -49,7 +50,7 @@ func TestClientOverUnixSocket(t *testing.T) {
 	c := New(sock)
 	ctx := context.Background()
 	st, err := c.Stats(ctx)
-	if err != nil || st.Pool.Target != 1 || st.Pools["alt"].Target != 2 || st.Pools["base"].Ready != 1 {
+	if err != nil || st.Pool.Target != 1 || st.Pools["alt"].Target != 2 || st.Pools["base"].Ready != 1 || st.VMs.Free != 20 || st.VMs.Waiting != 1 {
 		t.Fatalf("stats %+v %v", st, err)
 	}
 	s, err := c.Create(ctx, "base", service.ModeCold)

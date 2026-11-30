@@ -35,6 +35,7 @@ type Service interface {
 	Destroy(id string) error
 	PoolStats() pool.Stats
 	PoolsStats() map[string]pool.Stats
+	VMs() service.VMStats
 }
 
 // TemplateLister lists templates for GET /v1/templates.
@@ -58,7 +59,7 @@ func Handler(s Service, templates TemplateLister, hosts ...string) http.Handler 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, _ *http.Request) {
 		// "pool" is the default template's, as before; "pools" has every template's.
-		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "sessions": len(s.List())})
+		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "vms": s.VMs(), "sessions": len(s.List())})
 	})
 	mux.HandleFunc("GET /v1/templates", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, templates())
@@ -177,7 +178,13 @@ func Handler(s Service, templates TemplateLister, hosts ...string) http.Handler 
 	// text/plain or form body), and the Host check passes it when the page
 	// targets 127.0.0.1 directly. CrossOriginProtection rejects it by
 	// Sec-Fetch-Site or Origin; curl and the Go client send neither header.
-	return localOnly(http.NewCrossOriginProtection().Handler(mux), hosts...)
+	return Protect(mux, hosts...)
+}
+
+// Protect wraps h in the API's request checks: a loopback Host (or one of
+// hosts), and no cross-site browser request. warmpool-scheduler uses it too.
+func Protect(h http.Handler, hosts ...string) http.Handler {
+	return localOnly(http.NewCrossOriginProtection().Handler(h), hosts...)
 }
 
 // execRequest is service.ExecRequest on the wire. A JSON string carries
