@@ -20,7 +20,6 @@ import (
 	"github.com/dbabi/warmpool/internal/api"
 	"github.com/dbabi/warmpool/internal/service"
 	"github.com/dbabi/warmpool/internal/vm"
-	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -42,7 +41,6 @@ func main() {
 		prefetch = flag.Bool("prefetch", false, "uffd: prefetch the template's recorded working set")
 		tmpl     = flag.String("template", "base", "default template (built from a cold boot if missing)")
 		bootArgs = flag.String("boot-args", "", "extra guest kernel arguments for cold boots and new templates")
-		ksm      = flag.Bool("ksm", false, "share equal guest pages across microVMs with KSM (turns on ksmd host-wide; see DECISIONS.md)")
 		running  = flag.Bool("pool-running", false, "pool: keep restored VMs running (idle) instead of paused, so no clock jump is replayed at claim")
 		prewarm  = flag.Bool("prewarm", false, "pool: resume each restored VM, run the warm-up commands, pause again")
 		record   = flag.Bool("record-ws", false, "re-record the default template's working set at startup")
@@ -65,12 +63,6 @@ func main() {
 		log.Fatal(err)
 	}
 	defer lock.Close()
-	if *ksm {
-		if err := enableKSM(); err != nil {
-			log.Fatalf("-ksm: %v", err)
-		}
-		log.Printf("KSM on: ksmd runs, and warmpoold's children (jailer, Firecracker) inherit PR_SET_MEMORY_MERGE")
-	}
 	m, err := vm.NewManager(vm.Config{
 		Firecracker: *fcBin, Jailer: *jailer, Kernel: *kernel, BaseRootfs: *rootfs, StateDir: *state,
 		MaxVMs: *maxSess + *poolSize + *poolPar + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
@@ -194,15 +186,4 @@ func recordWorkingSet(ctx context.Context, m *vm.Manager, name string) error {
 	}
 	log.Printf("template %s: recorded working set of %d faults (%+v)", name, len(pages), mc.UffdStats())
 	return nil
-}
-
-// enableKSM marks this process's memory, and through fork and exec every
-// microVM it starts, as mergeable (PR_SET_MEMORY_MERGE, Linux 6.4+; kept
-// across exec since 6.7), and starts ksmd. ksmd is host-wide: other
-// processes that opted in are scanned too.
-func enableKSM() error {
-	if err := unix.Prctl(unix.PR_SET_MEMORY_MERGE, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("prctl(PR_SET_MEMORY_MERGE): %w", err)
-	}
-	return os.WriteFile("/sys/kernel/mm/ksm/run", []byte("1"), 0)
 }
