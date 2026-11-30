@@ -16,18 +16,23 @@ type launcher struct {
 	backend  vm.Backend
 	prefetch bool
 	prewarm  bool
+	running  bool
 }
 
 type machine struct {
 	*vm.Machine
 	prewarm bool
+	running bool // pool VMs wait with vCPUs running instead of paused
 }
 
 func (m machine) Warm(ctx context.Context) error {
-	if !m.prewarm {
-		return nil
+	switch {
+	case m.prewarm:
+		return m.Prewarm(ctx, vm.WarmupCommands, m.running)
+	case m.running:
+		return m.Resume(ctx)
 	}
-	return m.Prewarm(ctx, vm.WarmupCommands)
+	return nil
 }
 
 func (m machine) ID() string { return m.Machine.ID }
@@ -59,7 +64,7 @@ func (l launcher) Restore(ctx context.Context, template string, paused bool) (se
 	if err != nil {
 		return nil, err
 	}
-	return machine{mc, l.prewarm}, nil
+	return machine{mc, l.prewarm, l.running}, nil
 }
 
 func (l launcher) Boot(ctx context.Context) (service.Machine, error) {
@@ -67,7 +72,7 @@ func (l launcher) Boot(ctx context.Context) (service.Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return machine{mc, false}, nil
+	return machine{mc, false, false}, nil
 }
 
 func (l launcher) HasTemplate(name string) bool {

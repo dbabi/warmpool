@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Count KVM exits by type in the L1 host while one session is claimed and
 # runs its first execs, for a warm restored VM and for a cold-booted one.
-# Uses tracefs (kvm:kvm_exit, kvm:kvm_guest_fault, kvm:kvm_wfx_arm64,
-# kvm:kvm_mmio). Run inside the VM as root.
-# Usage: trace-faults.sh <out.txt> [warmpoold flags...]
+# Uses tracefs (kvm:kvm_exit, kvm:kvm_guest_fault, kvm:kvm_access_fault,
+# kvm:kvm_wfx_arm64, kvm:kvm_mmio). Run inside the VM as root.
+# Usage: [PAUSE=seconds] trace-faults.sh <out.txt> [warmpoold flags...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=$1
@@ -19,7 +19,7 @@ setsid nohup bin/linux/warmpoold -pool 2 -refill-delay 60s "$@" > /tmp/warmpool-
 for _ in $(seq 600); do api http://localhost/v1/stats 2>/dev/null | grep -q '"ready":2' && break; sleep 0.2; done
 
 echo 16384 > "$T/buffer_size_kb"
-for e in kvm_exit kvm_guest_fault kvm_wfx_arm64 kvm_mmio kvm_userspace_exit; do
+for e in kvm_exit kvm_guest_fault kvm_access_fault kvm_wfx_arm64 kvm_mmio kvm_userspace_exit; do
 	echo 1 > "$T/events/kvm/$e/enable"
 done
 
@@ -47,6 +47,8 @@ id=""
 create() { id=$(api -XPOST http://localhost/v1/sessions -d "{\"mode\":\"$1\"}" | sed 's/.*"id":"\([^"]*\)".*/\1/'); echo "$id"; }
 ex() { api -XPOST "http://localhost/v1/sessions/$id/exec" -d '{"argv":["true"]}'; }
 
+# PAUSE: seconds the pooled VM stays paused before the claim.
+sleep "${PAUSE:-0}"
 step "warm: claim" create ""
 step "warm: exec 1" ex
 step "warm: exec 2" ex
@@ -57,7 +59,7 @@ step "cold: exec 1" ex
 step "cold: exec 2" ex
 api -XDELETE "http://localhost/v1/sessions/$id"
 
-for e in kvm_exit kvm_guest_fault kvm_wfx_arm64 kvm_mmio kvm_userspace_exit; do
+for e in kvm_exit kvm_guest_fault kvm_access_fault kvm_wfx_arm64 kvm_mmio kvm_userspace_exit; do
 	echo 0 > "$T/events/kvm/$e/enable"
 done
 echo > "$T/trace"

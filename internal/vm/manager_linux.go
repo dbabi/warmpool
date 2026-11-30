@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -75,6 +76,10 @@ type Machine struct {
 	api  *fc.Client
 	uf   *uffd.Handler
 	logf *os.File
+
+	// paused is true while the vCPUs are stopped (a restore without
+	// Resume, or Prewarm that paused again).
+	paused atomic.Bool
 
 	destroyOnce sync.Once
 	destroyErr  error
@@ -445,6 +450,7 @@ func (m *Manager) Restore(ctx context.Context, name string, o RestoreOptions) (_
 		return nil, err
 	}
 	t := time.Now()
+	mc.paused.Store(!o.Resume)
 	if err := mc.api.LoadSnapshot(ctx, fc.SnapshotLoad{SnapshotPath: jailVMState, MemBackend: backend, ResumeVM: o.Resume}); err != nil {
 		return nil, fmt.Errorf("%w; firecracker log: %s", err, mc.logTail())
 	}
@@ -458,9 +464,16 @@ func (m *Manager) Restore(ctx context.Context, name string, o RestoreOptions) (_
 }
 
 // Resume starts a paused microVM's vCPUs.
+// It is a no-op on a running microVM (a pool VM kept running).
 func (mc *Machine) Resume(ctx context.Context) error {
+	if !mc.paused.Load() {
+		return nil
+	}
 	t := time.Now()
 	err := mc.api.Resume(ctx)
+	if err == nil {
+		mc.paused.Store(false)
+	}
 	mc.phase("resume", t)
 	return err
 }
@@ -470,9 +483,14 @@ func (mc *Machine) Resume(ctx context.Context) error {
 // one KVM exit per page even when uffd has already placed the page in
 // memory; doing that work before a VM is claimed takes it off the claim
 // path. The vCPUs stop again before the VM waits in the pool.
-func (mc *Machine) Prewarm(ctx context.Context, argvs [][]string) error {
+//
+// With keepRunning the vCPUs stay running afterwards. A paused guest wakes
+// to a clock that jumped and runs its deferred timer work (network timers,
+// writeback, vmstat) inside the claim; a running idle guest does that work
+// while it waits (results/pause-age-2026-11-30).
+func (mc *Machine) Prewarm(ctx context.Context, argvs [][]string, keepRunning bool) error {
 	t := time.Now()
-	if err := mc.api.Resume(ctx); err != nil {
+	if err := mc.Resume(ctx); err != nil {
 		return err
 	}
 	for _, argv := range argvs {
@@ -480,8 +498,11 @@ func (mc *Machine) Prewarm(ctx context.Context, argvs [][]string) error {
 			return fmt.Errorf("prewarm exec %v: %w", argv, err)
 		}
 	}
-	if err := mc.api.Pause(ctx); err != nil {
-		return err
+	if !keepRunning {
+		if err := mc.api.Pause(ctx); err != nil {
+			return err
+		}
+		mc.paused.Store(true)
 	}
 	mc.phase("prewarm", t)
 	return nil

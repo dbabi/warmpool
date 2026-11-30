@@ -41,6 +41,7 @@ func main() {
 		prefetch = flag.Bool("prefetch", false, "uffd: prefetch the template's recorded working set")
 		tmpl     = flag.String("template", "base", "default template (built from a cold boot if missing)")
 		bootArgs = flag.String("boot-args", "", "extra guest kernel arguments for cold boots and new templates")
+		running  = flag.Bool("pool-running", false, "pool: keep restored VMs running (idle) instead of paused, so no clock jump is replayed at claim")
 		prewarm  = flag.Bool("prewarm", false, "pool: resume each restored VM, run the warm-up commands, pause again")
 		record   = flag.Bool("record-ws", false, "re-record the default template's working set at startup")
 	)
@@ -69,7 +70,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm}
+	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm, running: *running}
 	if t, err := m.LoadTemplate(*tmpl); err != nil {
 		log.Printf("building template %q from a cold boot", *tmpl)
 		if err := buildTemplate(m, *tmpl); err != nil {
