@@ -25,7 +25,8 @@ A single Go daemon (`warmpoold`) does the following:
 - tears everything down: process, uffd handler, netns, jail and cgroup, verified after
   every run
 
-API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopback only):
+API (Unix socket `/run/warmpool/warmpool.sock`, mode 0600; optional TCP, loopback only; and,
+for a scheduler across hosts, optional mutual TLS on a private address, with `-listen-tls`):
 
 | method | path | |
 |---|---|---|
@@ -217,11 +218,14 @@ Design decisions and their reasons: [DECISIONS.md](DECISIONS.md). Current state:
 
 ```
 cmd/warmpoold        daemon (Linux)
-cmd/warmpool         bench | isolation | summarize
+cmd/warmpool         bench | burst | isolation | summarize | memprobe
 cmd/warmpool-agent   guest PID 1
+cmd/warmpool-scheduler  sessions across several warmpoold hosts, over mutual TLS
 internal/pool        generic warm pool (fill to target, bounded refill, backoff, FIFO)
-internal/service     sessions over pool + launcher interfaces
-internal/api         HTTP handlers, loopback/Host checks
+internal/service     sessions over pools + launcher interfaces, VM budget, admission
+internal/sched       placement and routing across hosts
+internal/egress      brokered egress relay (not wired yet, #6)
+internal/api         HTTP handlers, loopback/Host checks, mutual TLS listener
 internal/vm          jailer, netns, reflink, boot/restore/snapshot/destroy
 internal/uffd        userfaultfd page server
 internal/fc          Firecracker API client

@@ -1208,3 +1208,16 @@ func TestDefaultBudgetCountsAutoMax(t *testing.T) {
 		t.Fatalf("budget %d, want MaxSessions 2 + PoolConcurrency 1 + Total 4", got)
 	}
 }
+
+func TestVMStats(t *testing.T) {
+	l := newLauncher()
+	s := New(l, Config{DefaultTemplate: "base", PoolSize: 1, MaxSessions: 2, MaxVMs: 3})
+	defer s.Close()
+	_ = s.WaitPool(context.Background())
+	if _, err := s.Create(context.Background(), "", ModeCold); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.VMs(); st.Budget != 3 || st.Free != 1 || st.Waiting != 0 {
+		t.Fatalf("%+v: want budget 3, 1 free (a pool VM and a session hold the others)", st)
+	}
+}

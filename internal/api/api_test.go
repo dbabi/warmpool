@@ -107,6 +107,7 @@ func (f *fakeSvc) Destroy(id string) error {
 	return nil
 }
 func (f *fakeSvc) PoolStats() pool.Stats { return pool.Stats{Target: 2, Ready: 1} }
+func (f *fakeSvc) VMs() service.VMStats  { return service.VMStats{Budget: 23, Free: 20, Waiting: 1} }
 func (f *fakeSvc) PoolsStats() map[string]pool.Stats {
 	return map[string]pool.Stats{"base": {Target: 2, Ready: 1}, "alt": {Target: 3, Ready: 3}}
 }

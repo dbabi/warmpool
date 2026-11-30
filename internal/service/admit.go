@@ -96,3 +96,9 @@ func (f *fair) waiting() bool {
 	defer f.mu.Unlock()
 	return len(f.waiters) > 0
 }
+
+func (f *fair) stats() (free, waiting int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.free, len(f.waiters)
+}

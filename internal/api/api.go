@@ -35,6 +35,7 @@ type Service interface {
 	Destroy(id string) error
 	PoolStats() pool.Stats
 	PoolsStats() map[string]pool.Stats
+	VMs() service.VMStats
 }
 
 // TemplateLister lists templates for GET /v1/templates.
@@ -51,13 +52,14 @@ const MaxFile = 16 << 20
 // the size (DECISIONS.md, "Guest memory").
 const MaxJSON = 16 << 20
 
-// Handler returns the API mux.
-func Handler(s Service, templates TemplateLister) http.Handler {
+// Handler returns the API mux. A request's Host must be a loopback name or
+// one of hosts (the mutual TLS listener's address, #8).
+func Handler(s Service, templates TemplateLister, hosts ...string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, _ *http.Request) {
 		// "pool" is the default template's, as before; "pools" has every template's.
-		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "sessions": len(s.List())})
+		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "vms": s.VMs(), "sessions": len(s.List())})
 	})
 	mux.HandleFunc("GET /v1/templates", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, templates())
@@ -176,7 +178,13 @@ func Handler(s Service, templates TemplateLister) http.Handler {
 	// text/plain or form body), and the Host check passes it when the page
 	// targets 127.0.0.1 directly. CrossOriginProtection rejects it by
 	// Sec-Fetch-Site or Origin; curl and the Go client send neither header.
-	return localOnly(http.NewCrossOriginProtection().Handler(mux))
+	return Protect(mux, hosts...)
+}
+
+// Protect wraps h in the API's request checks: a loopback Host (or one of
+// hosts), and no cross-site browser request. warmpool-scheduler uses it too.
+func Protect(h http.Handler, hosts ...string) http.Handler {
+	return localOnly(http.NewCrossOriginProtection().Handler(h), hosts...)
 }
 
 // execRequest is service.ExecRequest on the wire. A JSON string carries
@@ -239,17 +247,19 @@ func useB64(s string) bool {
 	return n > 2*base64.StdEncoding.EncodedLen(len(s))
 }
 
-// localOnly rejects requests whose Host is not a loopback name, so a web
-// page cannot reach a TCP listener through DNS rebinding.
-func localOnly(h http.Handler) http.Handler {
+// localOnly rejects requests whose Host is not a loopback name or one of
+// extra, so a web page cannot reach a TCP listener through DNS rebinding.
+func localOnly(h http.Handler, extra ...string) http.Handler {
+	allowed := map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true, "warmpool": true}
+	for _, e := range extra {
+		allowed[e] = true
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if hh, _, err := net.SplitHostPort(host); err == nil {
 			host = hh
 		}
-		switch host {
-		case "localhost", "127.0.0.1", "::1", "warmpool":
-		default:
+		if !allowed[host] {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}

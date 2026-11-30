@@ -3,6 +3,7 @@ package egress
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -11,6 +12,7 @@ import (
 // write. Any of those would let another user put a socket where warmpoold
 // dials.
 func CheckDir(dir string, uid uint32) error {
+	dir = filepath.Clean(dir) // Lstat of "link/" or "link/." follows the link
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("egress: gateway dir: %w", err)

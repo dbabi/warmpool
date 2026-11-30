@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -463,6 +465,43 @@ func TestCheckDir(t *testing.T) {
 		}
 		if err := CheckDir(d, uid); err == nil {
 			t.Errorf("mode %v accepted", mode)
+		}
+	}
+}
+
+// Refusals in a loop cannot hide an ALERT: each has its own limiter (#49).
+func TestRefusalsDoNotHideAnAlert(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	r := testRelay("/nonexistent")
+	s, err := r.NewSession("wp-alert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		s.note("conns")
+	}
+	s.alert("ALERT: proxy.sock answered by uid 0")
+	s.note("conns")
+	out := buf.String()
+	if strings.Count(out, "refused a connection") != 1 || !strings.Contains(out, "ALERT") {
+		t.Fatalf("log:\n%s\nwant one refusal line and the ALERT", out)
+	}
+}
+
+func TestCheckDirRefusesASymlinkWithATrailingSlash(t *testing.T) {
+	d := t.TempDir()
+	if err := os.Chmod(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(d, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link + "/", link + "/."} {
+		if err := CheckDir(p, uint32(os.Getuid())); err == nil {
+			t.Errorf("%s accepted", p)
 		}
 	}
 }

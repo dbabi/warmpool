@@ -178,7 +178,13 @@ type PoolStats struct {
 type Stats struct {
 	Pool     PoolStats            `json:"pool"`
 	Pools    map[string]PoolStats `json:"pools"`
+	VMs      VMStats              `json:"vms"`
 	Sessions int                  `json:"sessions"`
+}
+
+// VMStats is the daemon's VM budget in GET /v1/stats.
+type VMStats struct {
+	Budget, Free, Waiting int
 }
 
 // Stats returns daemon counters.
