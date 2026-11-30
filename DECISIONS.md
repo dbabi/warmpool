@@ -501,3 +501,24 @@ than the budget, because a working-set recording runs outside it.
   With `-admit-wait`, a create waits up to that long in total for both, then gets
   `ErrTooMany`. With the default 0 it is refused at once, as before.
 - Every full 503 (`ErrTooMany`, `vm.ErrNoSlots`) carries `Retry-After: 1`.
+
+**Several hosts (#8, step 6; the code is #42).** A separate `warmpool-scheduler` process
+places sessions on several warmpoold hosts. It serves the same session API, so a client
+that talks to one warmpoold can talk to the scheduler instead.
+- **Reaching warmpoold.** warmpoold's API stays local-only by default (DECISIONS.md, "API on
+  a Unix socket"). For the scheduler, warmpoold can also serve the API over TLS 1.3 on a
+  private address that must be given explicitly (`-listen-tls`; never `0.0.0.0`, `::` or
+  a default). That listener accepts only client certificates signed by the CA given with
+  `-tls-client-ca`.
+- **Authentication.** Mutual TLS, a standard mechanism rather than one of our own: a client
+  without a certificate from that CA never reaches the HTTP handler. The scheduler's
+  certificate is root-equivalent on every host, as the Unix socket is on one, so the CA
+  signs nothing else.
+- **Placement.** For a create of template T, among the hosts that have T and answer:
+  first a host whose pool for T has a ready VM, so it is a warm hit; else the host with the
+  most free VM units of the step 4 budget; ties go to the host chosen least recently. The
+  scheduler polls each host's `/v1/stats` every second. A host that fails 3 polls in a row
+  is down until it answers again. Session ids carry their host, so later calls route
+  without a table.
+- **Not in this design.** A snapshot stays on its host, and templates are not copied
+  between hosts. The scheduler is one process; running it highly available is later work.
