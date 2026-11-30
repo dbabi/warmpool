@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,5 +55,20 @@ func TestLockHostWaitsForHolder(t *testing.T) {
 		f.Close()
 	case <-time.After(5 * time.Second):
 		t.Fatal("second lock not taken after the first was released")
+	}
+}
+
+func TestTemplateWarning(t *testing.T) {
+	if w := templateWarning("base", "boot"); w != "" {
+		t.Fatalf("own build warned: %q", w)
+	}
+	for _, src := range []string{"session 0a1b from base", "session 0a1c from a cold boot", ""} {
+		w := templateWarning("base", src)
+		if w == "" || !strings.Contains(w, "not built by warmpoold") {
+			t.Fatalf("source %q: %q", src, w)
+		}
+	}
+	if w := templateWarning("base", ""); !strings.Contains(w, "source: unknown") {
+		t.Fatal(w)
 	}
 }

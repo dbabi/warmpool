@@ -80,6 +80,9 @@ func main() {
 		if err := sameSize(t, m.Config()); err != nil {
 			log.Fatalf("%v; restart with those flags or pick another -template", err)
 		}
+		if w := templateWarning(t.Name, t.Source); w != "" {
+			log.Print(w)
+		}
 		// A failed record after the template was published leaves no
 		// working set, and -prefetch would then silently prefetch nothing.
 		if *record || (*prefetch && t.WorkingSet == 0) {

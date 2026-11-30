@@ -118,7 +118,9 @@ for every session restored from it. The host bounds the wait: each warm-up exec 
 agent timeout, each pool create (restore + prewarm) `CreateTimeout`, and the startup
 working-set recording 2 min, after which warmpoold exits. `source` in meta.json tells a
 saved template apart from warmpoold's own build (`vm.SessionSource`, #14). Templates saved
-before #14 may still say `"boot"`.
+before #14 may still say `"boot"`. A client snapshot may not take the daemon's default
+template name, and warmpoold warns at startup when its pool template was not built by itself
+(#25): otherwise one client's saved state could become every pool VM's.
 
 **Keep pool VMs running (`-pool-running`).** A pool VM that waited paused for 2 s or more
 took 103-190 ms in its first agent call; one claimed after 0.2 s took 63-69 ms
