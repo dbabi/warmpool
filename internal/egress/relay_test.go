@@ -191,7 +191,8 @@ func TestCloseLeavesNothing(t *testing.T) {
 	hold := make(chan struct{})
 	defer close(hold)
 	newGateway(t, dir, "wp-close", func(c net.Conn) { <-hold })
-	s, addr := serve(t, testRelay(dir), "wp-close", API)
+	r := testRelay(dir)
+	s, addr := serve(t, r, "wp-close", API)
 	var clients []net.Conn
 	for range 3 {
 		c, err := net.Dial("tcp", addr)
@@ -220,6 +221,9 @@ func TestCloseLeavesNothing(t *testing.T) {
 	}
 	if _, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
 		t.Fatal("the endpoint still accepts after Close")
+	}
+	if st := r.Stats(); st.Armed != 0 || st.Open != 0 {
+		t.Fatalf("stats after Close: %+v", st)
 	}
 }
 
@@ -392,6 +396,20 @@ func TestReadyGate(t *testing.T) {
 	buf := make([]byte, 2)
 	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "hi" {
 		t.Fatalf("after the ack: %q, %v", buf, err)
+	}
+
+	// Both connections waited; a third, after the ack, does not.
+	c3, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c3.Close()
+	if _, err := io.ReadFull(c3, buf); err != nil {
+		t.Fatal(err)
+	}
+	st := r.Stats()
+	if st.Armed != 1 || st.Open != 2 || st.ReadyWaits != 2 || st.ReadyWaitMax < 150*time.Millisecond || st.Refused["gateway_unavailable"] != 1 {
+		t.Fatalf("stats %+v", st)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/dbabi/warmpool/internal/pool"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ type fakeMachine struct {
 	l         *fakeLauncher
 	callDelay time.Duration
 	timeoutMS int          // of the last exec
+	env       []string     // of the last exec
 	calls     atomic.Int32 // Calls in flight
 	started   atomic.Int32 // Calls ever started
 	snaps     atomic.Int32 // Snapshots in flight
@@ -60,6 +62,18 @@ func (m *fakeMachine) Warm(ctx context.Context) error {
 		return errors.New("warm failed")
 	}
 	return nil
+}
+func (m *fakeMachine) Arm(context.Context) ([]string, error) {
+	if !m.inited {
+		return nil, errors.New("arm before init")
+	}
+	if m.l.onArm != nil {
+		m.l.onArm()
+	}
+	if m.l.failArm {
+		return nil, errors.New("arm failed")
+	}
+	return m.l.armEnv, nil
 }
 func (m *fakeMachine) Init(context.Context) error {
 	if m.l.failInit {
@@ -97,7 +111,7 @@ func (m *fakeMachine) Call(ctx context.Context, r *agentproto.Request) (*agentpr
 	defer m.mu.Unlock()
 	switch r.Op {
 	case agentproto.OpExec:
-		m.timeoutMS = r.TimeoutMS
+		m.timeoutMS, m.env = r.TimeoutMS, r.Env
 		return &agentproto.Response{ExitCode: len(r.Argv), Stdout: []byte(r.Argv[0] + string(r.Stdin)), TimedOut: r.TimeoutMS == 0}, nil
 	case agentproto.OpPut:
 		m.files[r.Path] = r.Data
@@ -152,6 +166,9 @@ type fakeLauncher struct {
 	boots     atomic.Int32
 	failInit  bool
 	failWarm  bool
+	failArm   bool
+	armEnv    []string // what Arm returns
+	onArm     func()   // runs inside Arm
 	delay     time.Duration
 	// destroyGate, if set, holds every Destroy until it is closed: a slow
 	// teardown.
@@ -485,6 +502,63 @@ func TestMaxSessions(t *testing.T) {
 	}
 	if _, err := s.Create(ctx, "", ModeAuto); !errors.Is(err, ErrTooMany) {
 		t.Fatalf("want ErrTooMany, got %v", err)
+	}
+}
+
+// Arm runs after Init and before the session is listed. Its env goes in
+// front of each exec's own env and counts toward MaxArgs; an Arm error
+// destroys the VM (#6, W3).
+func TestArm(t *testing.T) {
+	ctx := context.Background()
+	exec := func(s *Service, sess *Session, r ExecRequest) ([]string, error) {
+		_, err := s.Exec(ctx, sess.ID, r)
+		m := sess.m.(*fakeMachine)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.env, err
+	}
+	l := newLauncher()
+	l.armEnv = []string{"HTTPS_PROXY=http://wp:k@172.16.0.1:18151", "A=arm"}
+	s := New(l, Config{DefaultTemplate: "base"})
+	defer s.Close()
+	listed := -1
+	l.onArm = func() { listed = len(s.List()) }
+	sess, err := s.Create(ctx, "", ModeAuto)
+	if err != nil || listed != 0 {
+		t.Fatalf("create: %v; %d sessions listed during Arm, want 0", err, listed)
+	}
+	env, err := exec(s, sess, ExecRequest{Argv: []string{"x"}, Env: []string{"A=req"}})
+	if want := slices.Concat(l.armEnv, []string{"A=req"}); err != nil || !slices.Equal(env, want) {
+		t.Fatalf("agent env %q (%v), want %q", env, err, want)
+	}
+	if _, err := exec(s, sess, ExecRequest{Argv: []string{strings.Repeat("a", MaxArgs)}}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("MaxArgs by itself plus the env: want ErrBadRequest, got %v", err)
+	}
+
+	// With no env from Arm, the agent gets the request's env as before.
+	l2 := newLauncher()
+	s2 := New(l2, Config{DefaultTemplate: "base"})
+	defer s2.Close()
+	sess2, err := s2.Create(ctx, "", ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env, err := exec(s2, sess2, ExecRequest{Argv: []string{"x"}}); err != nil || env != nil {
+		t.Fatalf("agent env %q (%v), want none", env, err)
+	}
+	if env, err := exec(s2, sess2, ExecRequest{Argv: []string{strings.Repeat("a", MaxArgs)}}); err != nil || env != nil {
+		t.Fatalf("MaxArgs with no env from Arm: %q, %v", env, err)
+	}
+
+	l3 := newLauncher()
+	l3.failArm = true
+	s3 := New(l3, Config{DefaultTemplate: "base"})
+	defer s3.Close()
+	if _, err := s3.Create(ctx, "", ModeAuto); err == nil || !strings.Contains(err.Error(), "arm failed") {
+		t.Fatalf("create with a failing Arm: %v", err)
+	}
+	if l3.live.Load() != 0 || len(s3.List()) != 0 {
+		t.Fatalf("a failed Arm left %d machines and %d sessions", l3.live.Load(), len(s3.List()))
 	}
 }
 

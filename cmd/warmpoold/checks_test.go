@@ -3,12 +3,57 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestCheckEgress(t *testing.T) {
+	dir := t.TempDir()
+	uid := os.Getuid()
+	if uid == 0 { // as root (the Lima VM), the dir gets a gateway-like owner
+		uid = 4242
+		if err := os.Chown(dir, uid, uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	as := func(id int) func(string) (*user.User, error) {
+		return func(name string) (*user.User, error) { return &user.User{Username: name, Uid: strconv.Itoa(id)}, nil }
+	}
+	if got, err := checkEgress(dir, "gw", as(uid)); err != nil || got != uint32(uid) {
+		t.Fatalf("a good dir: uid %d, %v", got, err)
+	}
+	if _, err := checkEgress(dir, "root", as(0)); err == nil || !strings.Contains(err.Error(), "never root") {
+		t.Errorf("uid 0: %v", err)
+	}
+	if _, err := checkEgress(dir, "nobody", func(string) (*user.User, error) { return nil, errors.New("unknown user") }); err == nil {
+		t.Error("a missing user accepted")
+	}
+	if _, err := checkEgress(dir, "other", as(uid+1)); err == nil {
+		t.Error("a dir another uid owns accepted")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkEgress(link, "gw", as(uid)); err == nil {
+		t.Error("a symlinked dir accepted")
+	}
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkEgress(dir, "gw", as(uid)); err == nil {
+		t.Error("a group-writable dir accepted")
+	}
+}
 
 func TestCheckCounts(t *testing.T) {
 	for _, ok := range [][3]int{{16, 4, 2}, {1, 0, 1}} {

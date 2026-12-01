@@ -122,16 +122,21 @@ func (r *Registrar) Add(name, key string) {
 	r.wake()
 }
 
-// Revoke drops session name, queues its revoke and returns at once.
+// Revoke drops session name, queues its revoke and returns at once. A name
+// it does not want, such as a pool VM's that was never claimed, sends
+// nothing.
 func (r *Registrar) Revoke(name string) {
 	r.init()
 	r.mu.Lock()
+	_, ok := r.want[name]
 	delete(r.want, name)
-	if r.queue {
+	if ok && r.queue {
 		r.ops = append(r.ops, op{name: name})
 	}
 	r.mu.Unlock()
-	r.wake()
+	if ok {
+		r.wake()
+	}
 }
 
 // Ready returns a channel that is closed once the gateway has acknowledged

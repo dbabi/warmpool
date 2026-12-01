@@ -12,12 +12,14 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/dbabi/warmpool/internal/agentproto"
 	"github.com/dbabi/warmpool/internal/api"
+	"github.com/dbabi/warmpool/internal/egress"
 	"github.com/dbabi/warmpool/internal/service"
 	"github.com/dbabi/warmpool/internal/vm"
 )
@@ -56,6 +58,8 @@ func main() {
 		running  = flag.Bool("pool-running", false, "pool: keep restored VMs running (idle) instead of paused, so no clock jump is replayed at claim")
 		prewarm  = flag.Bool("prewarm", false, "pool: resume each restored VM, run the warm-up commands, pause again")
 		record   = flag.Bool("record-ws", false, "re-record the default template's working set at startup")
+		egressGW = flag.String("egress-gateway", "", "agent-gateway's dir (DIR/admin.sock, DIR/s/<session>/*.sock): each session gets brokered egress through it (docs/design/egress.md); off by default")
+		egressU  = flag.String("egress-user", "warmpool-gw", "-egress-gateway: the user agent-gateway runs as, who must own DIR")
 	)
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
@@ -107,6 +111,17 @@ func main() {
 			log.Fatal("-listen-tls needs -tls-cert, -tls-key and -tls-client-ca")
 		}
 	}
+	// warmpoold never starts the gateway or waits for it: sessions start
+	// either way, and the Registrar connects whenever the gateway is up.
+	var eg *egressDeps
+	if *egressGW != "" {
+		uid, err := checkEgress(*egressGW, *egressU, user.Lookup)
+		if err != nil {
+			log.Fatal(err)
+		}
+		reg := &egress.Registrar{Admin: filepath.Join(*egressGW, "admin.sock"), GatewayUID: uid}
+		eg = &egressDeps{reg: reg, relay: &egress.Relay{Dir: *egressGW, GatewayUID: uid, Ready: reg.Ready}}
+	}
 	lock, err := lockHost(hostLock)
 	if err != nil {
 		log.Fatal(err)
@@ -115,12 +130,12 @@ func main() {
 	m, err := vm.NewManager(vm.Config{
 		Firecracker: *fcBin, Jailer: *jailer, Kernel: *kernel, BaseRootfs: *rootfs, StateDir: *state,
 		// One more than the budget: a working-set recording runs outside it.
-		MaxVMs: budget + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs,
+		MaxVMs: budget + 1, VCPUs: *vcpus, MemMiB: *memMiB, BootArgs: *bootArgs, Egress: eg != nil,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm, running: *running}
+	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm, running: *running, eg: eg}
 	// A template left broken by a crash (#53) would block every start.
 	if moved, err := m.QuarantineTemplate(*tmpl); err != nil {
 		log.Fatal(err)
@@ -208,9 +223,21 @@ func main() {
 		tlsHosts = append(tlsHosts, host)
 		log.Printf("serving on tls:%s (client certificates from %s only)", ml.Addr(), *tlsCA)
 	}
+	var regDone chan struct{}
+	regCtx, regStop := context.WithCancel(context.Background())
+	defer regStop()
+	if eg != nil {
+		regDone = make(chan struct{})
+		go func() { eg.reg.Run(regCtx); close(regDone) }()
+		log.Printf("egress through the gateway in %s (user %s)", *egressGW, *egressU)
+	}
 	svc := service.New(l, service.Config{DefaultTemplate: *tmpl, PoolSize: *poolSize, Pools: pools, Auto: autoCfg,
 		PoolConcurrency: *poolPar, RefillDelay: *refillD, MaxSessions: *maxSess, MaxVMs: budget, AdmitWait: *admitW})
-	h := api.Handler(svc, func() any { return m.Templates() }, tlsHosts...)
+	var apiSvc api.Service = svc
+	if eg != nil {
+		apiSvc = egressSvc{svc, eg}
+	}
+	h := api.Handler(apiSvc, func() any { return m.Templates() }, tlsHosts...)
 	log.Printf("serving on unix:%s (pool %d, backend %s)", *sock, *poolSize, *backend)
 	for name, n := range pools {
 		log.Printf("pool %d for template %s", n, name)
@@ -226,9 +253,23 @@ func main() {
 	}
 	log.Printf("shutting down: destroying sessions and pool")
 	svc.Close()
+	if eg != nil {
+		regStop() // the Registrar sends the queued revokes for at most 1 s
+		<-regDone
+	}
 	if n := m.InUse(); n != 0 {
 		log.Printf("warning: %d microVMs still allocated", n)
 	}
+}
+
+// egressSvc adds the egress block to /v1/stats.
+type egressSvc struct {
+	*service.Service
+	eg *egressDeps
+}
+
+func (s egressSvc) Egress() any {
+	return map[string]any{"gateway": s.eg.reg.Status(), "relay": s.eg.relay.Stats()}
 }
 
 // buildTemplate cold-boots the base image and snapshots it once the agent
