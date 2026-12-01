@@ -1,0 +1,4 @@
+2026/12/01 07:34:42.765353 egress through the gateway in /run/warmpool-gw (user warmpool-gw)
+2026/12/01 07:34:42.765481 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/12/01 07:34:42.766345 egress: gateway 751eca8 connected; warning: it has 3 unsafe_test_hosts, which skip its address checks
+2026/12/01 07:34:49.604445 shutting down: destroying sessions and pool

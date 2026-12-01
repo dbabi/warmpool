@@ -1,0 +1,5 @@
+2026/12/01 07:31:42 WARNING unsafe_test_hosts: registry.test resolves to loopback with no check; never use this in production
+2026/12/01 07:31:42 WARNING unsafe_test_hosts: other.test resolves to loopback with no check; never use this in production
+2026/12/01 07:31:42 WARNING unsafe_test_hosts: api.test resolves to loopback with no check; never use this in production
+2026/12/01 07:31:42 session sockets under /run/warmpool-gw/s, for peer uids [0]
+2026/12/01 07:31:42 admin on unix:/run/warmpool-gw/admin.sock

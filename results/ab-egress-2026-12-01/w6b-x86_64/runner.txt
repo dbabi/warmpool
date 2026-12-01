@@ -1,0 +1,6 @@
+CPU(s):                                  4
+Model name:                              AMD EPYC 9V74 80-Core Processor
+Hypervisor vendor:                       Microsoft
+7.0.0-1020-azure
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1093       14024          45        1203       14890
