@@ -1,0 +1,57 @@
+{
+  "when": "2026-12-01T06:49:35.381547539Z",
+  "sessions": 8,
+  "session_ids": [
+    "f572117a8498",
+    "4811afacd0ab",
+    "acd82d302536",
+    "d170d9fedf7f",
+    "d5ad14366bcf",
+    "e42b9a8f4161",
+    "e8ab7db6940b",
+    "f798673725c4"
+  ],
+  "checks": [
+    {
+      "name": "concurrent-create",
+      "pass": true,
+      "evidence": "8 sessions created concurrently, sources map[restore:4 warm:4]"
+    },
+    {
+      "name": "files",
+      "pass": true,
+      "evidence": "each session reads its own token and finds no other session's token (grep of /root /tmp /dev/shm /etc /var /home; exactly 1 marker binary): [own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\" own=true foreign_hits=\"1\"]"
+    },
+    {
+      "name": "processes",
+      "pass": true,
+      "evidence": "ps in each session lists only its own marker process: [marker-62f11d1e05b32874 marker-5b6f7178e83e69f5 marker-ed5878e021727cec marker-949a358c7306e1d7 marker-2684e8b26c42c9da marker-7d9c6e2409facf2f marker-27b152a0307f0181 marker-67b1667def62041e]"
+    },
+    {
+      "name": "network",
+      "pass": true,
+      "evidence": "connect to 172.16.0.2:8080 returns the session's own token; gateway up; outside address blocked; only neighbor is the host tap: [self=62f11d1e05b32874 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=5b6f7178e83e69f5 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=ed5878e021727cec gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=949a358c7306e1d7 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=2684e8b26c42c9da gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=7d9c6e2409facf2f gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=27b152a0307f0181 gw=up escape=blocked,ping-blocked neigh=172.16.0.1 self=67b1667def62041e gw=up escape=blocked,ping-blocked neigh=172.16.0.1]"
+    },
+    {
+      "name": "rng-divergence",
+      "pass": true,
+      "evidence": "16 bytes of /dev/urandom and a kernel uuid per session, all distinct (16 unique of 16): [fd16deb2bea4d299e7fca8a35dc59368\n26c7e29b-0a3f-4c55-bbbc-2a3beedfe453 d7e34e4f6557bf77391eba68362f42fb\n07ff321f-233e-436b-ab9f-a2dfca686d6a 93091a04789f47b77a855f3be5a93c91\n05f9a872-4835-4130-8d42-00f18a2ccfb9 d6a2a8f8df37a7db38a2312415549d43\n1918d26c-b769-44f1-a82b-dd9861e45a01 6034ce7ee69b089ad240ada803fb711d\nebe1c980-c87f-48de-8d80-af8592aef3f6 1b1cac154ba995161d4969c8c5112235\ne433a7e8-0a2c-42c6-8cd2-50174ba4248c 5e0da671e57db7e14a5477fe911d5b97\naf793b23-8b7b-4c06-ae18-a937a7a8afda 8e5a3d1ac84442062b6155b997deb3a0\na9f16b45-941e-4e91-bda1-556cc6496dfc]"
+    },
+    {
+      "name": "host-separation",
+      "pass": true,
+      "evidence": "distinct pids=8 uids=8 (uid and gid checked in /proc) netns=8 cgroups=8 rootfs inodes=8 of 8; host netns net:[4026531833] not used; 4811afacd0ab pid=3054 uid=30004 net:[4026533090] cgroup=0::/warmpool/4811afacd0ab rootfs_ino=168; acd82d302536 pid=3014 uid=30003 net:[4026532939] cgroup=0::/warmpool/acd82d302536 rootfs_ino=8519820; d170d9fedf7f pid=2994 uid=30000 net:[4026532820] cgroup=0::/warmpool/d170d9fedf7f rootfs_ino=140; d5ad14366bcf pid=3063 uid=30006 net:[4026533000] cgroup=0::/warmpool/d5ad14366bcf rootfs_ino=8519829; e42b9a8f4161 pid=3013 uid=30002 net:[4026532759] cgroup=0::/warmpool/e42b9a8f4161 rootfs_ino=152; e8ab7db6940b pid=3068 uid=30009 net:[4026533237] cgroup=0::/warmpool/e8ab7db6940b rootfs_ino=8519832; f572117a8498 pid=2993 uid=30001 net:[4026532869] cgroup=0::/warmpool/f572117a8498 rootfs_ino=8519810; f798673725c4 pid=3072 uid=30007 net:[4026533231] cgroup=0::/warmpool/f798673725c4 rootfs_ino=8519831"
+    },
+    {
+      "name": "listeners",
+      "pass": true,
+      "evidence": "host netns: warmpoold [] (at most its 127.0.0.1 one), the gateway not checked without -egress, others [0.0.0.0:22 systemd, 127.0.0.53:53 systemd-resolve, 127.0.0.54:53 systemd-resolve, [::]:22 systemd]; each session's netns: [], 8 of 8; each pool VM's: [], 4 of 4 (with a process to read it through)"
+    },
+    {
+      "name": "teardown",
+      "pass": true,
+      "evidence": "destroyed sessions leave 0 jails/cgroups/netns/processes; daemon reports 0 sessions; remaining jails=4 cgroups=4 netns=4, pool holds 4"
+    }
+  ],
+  "pass": true
+}

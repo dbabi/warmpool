@@ -1,0 +1,5 @@
+warmpoold -pool 4 -max-sessions 10 -egress-gateway /run/warmpool-gw
+2026/12/01 06:49:45.011887 egress through the gateway in /run/warmpool-gw (user warmpool-gw)
+2026/12/01 06:49:45.011998 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/12/01 06:49:45.012607 egress: gateway 751eca8 connected; warning: it has 3 unsafe_test_hosts, which skip its address checks
+2026/12/01 06:49:56.201888 egress wp-abef6b46e8f5: refused a connection: conns

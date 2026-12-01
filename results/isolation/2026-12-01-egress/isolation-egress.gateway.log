@@ -1,0 +1,60 @@
+2026/12/01 06:49:44 WARNING unsafe_test_hosts: registry.test resolves to loopback with no check; never use this in production
+2026/12/01 06:49:44 WARNING unsafe_test_hosts: other.test resolves to loopback with no check; never use this in production
+2026/12/01 06:49:44 WARNING unsafe_test_hosts: api.test resolves to loopback with no check; never use this in production
+2026/12/01 06:49:44 session sockets under /run/warmpool-gw/s, for peer uids [0]
+2026/12/01 06:49:44 admin on unix:/run/warmpool-gw/admin.sock
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 proxy: CONNECT wp-private.test:18153: resolve non_public: wp-private.test answered 10.255.255.1 (private4)
+2026/12/01 06:49:53 ALERT gw_db84a53d462d02d7: wrong_session: a key or canary of session wp-abef6b46e8f5 (live true) on session wp-8ad3beca267d's gw.sock
+2026/12/01 06:49:53 DENY gw_db84a53d462d02d7 status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT gw_e79ccc64427fcb9c: wrong_session: a key or canary of session wp-fe1d9771b641 (live true) on session wp-5e5a63a6fe35's gw.sock
+2026/12/01 06:49:53 DENY gw_e79ccc64427fcb9c status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-fe1d9771b641 (live true) on session wp-5e5a63a6fe35's proxy.sock
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-abef6b46e8f5 (live true) on session wp-8ad3beca267d's proxy.sock
+2026/12/01 06:49:53 ALERT gw_3dee4ee944f889c4: wrong_session: a key or canary of session wp-a9a312584529 (live true) on session wp-fe1d9771b641's gw.sock
+2026/12/01 06:49:53 DENY gw_3dee4ee944f889c4 status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT gw_0c19fe299a685fc3: wrong_session: a key or canary of session wp-36294b4e7031 (live true) on session wp-f295a39e7d97's gw.sock
+2026/12/01 06:49:53 DENY gw_0c19fe299a685fc3 status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-a9a312584529 (live true) on session wp-fe1d9771b641's proxy.sock
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-36294b4e7031 (live true) on session wp-f295a39e7d97's proxy.sock
+2026/12/01 06:49:53 ALERT gw_b3766deb7cd2890b: wrong_session: a key or canary of session wp-f295a39e7d97 (live true) on session wp-abef6b46e8f5's gw.sock
+2026/12/01 06:49:53 DENY gw_b3766deb7cd2890b status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT gw_3cb68e5cb1e94b32: wrong_session: a key or canary of session wp-8ad3beca267d (live true) on session wp-2c30849520df's gw.sock
+2026/12/01 06:49:53 DENY gw_3cb68e5cb1e94b32 status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-f295a39e7d97 (live true) on session wp-abef6b46e8f5's proxy.sock
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-8ad3beca267d (live true) on session wp-2c30849520df's proxy.sock
+2026/12/01 06:49:53 ALERT gw_e609133b00433938: wrong_session: a key or canary of session wp-5e5a63a6fe35 (live true) on session wp-36294b4e7031's gw.sock
+2026/12/01 06:49:53 DENY gw_e609133b00433938 status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-5e5a63a6fe35 (live true) on session wp-36294b4e7031's proxy.sock
+2026/12/01 06:49:53 ALERT gw_9d38481479b3bae0: wrong_session: a key or canary of session wp-2c30849520df (live true) on session wp-a9a312584529's gw.sock
+2026/12/01 06:49:53 DENY gw_9d38481479b3bae0 status=403 what=wrong_session ptr=
+2026/12/01 06:49:53 ALERT proxy: wrong_session: a key or canary of session wp-2c30849520df (live true) on session wp-a9a312584529's proxy.sock
+2026/12/01 06:49:55 ALERT gw_706040bb2ba2294c: wrong_session: a key or canary of session wp-abef6b46e8f5 (live true) on session wp-9d70d258dce9's gw.sock
+2026/12/01 06:49:55 DENY gw_706040bb2ba2294c status=403 what=wrong_session ptr=
+2026/12/01 06:49:55 ALERT proxy: wrong_session: a key or canary of session wp-abef6b46e8f5 (live true) on session wp-9d70d258dce9's proxy.sock
+2026/12/01 06:49:55 ALERT gw_435df4cce9043b3e: wrong_session: a key or canary of session wp-abef6b46e8f5 (live true) on session wp-9d70d258dce9's gw.sock
+2026/12/01 06:49:55 DENY gw_435df4cce9043b3e status=403 what=wrong_session ptr=
+2026/12/01 06:49:55 ALERT proxy: wrong_session: a key or canary of session wp-abef6b46e8f5 (live true) on session wp-9d70d258dce9's proxy.sock
+2026/12/01 06:49:57 DENY suppressed=24 refusals on session wp-abef6b46e8f5's sockets, past 10 at once and then 1 a second
+2026/12/01 06:49:58 DENY suppressed=16 refusals on session wp-abef6b46e8f5's sockets, past 10 at once and then 1 a second
+2026/12/01 06:49:59 DENY suppressed=11 refusals on session wp-abef6b46e8f5's sockets, past 10 at once and then 1 a second
+2026/12/01 06:50:00 DENY suppressed=16 refusals on session wp-abef6b46e8f5's sockets, past 10 at once and then 1 a second
+2026/12/01 06:50:01 DENY suppressed=10 refusals on session wp-abef6b46e8f5's sockets, past 10 at once and then 1 a second
+2026/12/01 06:50:02 DENY suppressed=3 refusals on session wp-abef6b46e8f5's sockets, past 10 at once and then 1 a second
+2026/12/01 06:50:07 DENY gw_dec30d4794a7b68e status=503 what=body_slots ptr=
+2026/12/01 06:50:08 DENY gw_17097bb631dfc2ca status=400 what=field ptr=/
+2026/12/01 06:50:08 DENY gw_f5f831513d5d8650 status=400 what=field ptr=/
+2026/12/01 06:50:08 DENY gw_ffb35f709140e6b3 status=400 what=field ptr=/
+2026/12/01 06:50:15 DENY gw_c2fe95ba36252c1a status=503 what=body_slots ptr=
+2026/12/01 06:50:18 DENY gw_d291b8e465fbda02 status=400 what=field ptr=/
+2026/12/01 06:50:18 DENY gw_ae5d9870bd3f9819 status=400 what=field ptr=/
+2026/12/01 06:50:18 DENY gw_0311ab1bce6be05d status=400 what=field ptr=/
+2026/12/01 06:50:18 DENY gw_3467a78079b41a27 status=400 what=field ptr=/
+2026/12/01 06:50:18 DENY gw_6af558c4b1902632 status=400 what=field ptr=/
+2026/12/01 06:50:18 DENY gw_86656becb1819bf9 status=400 what=field ptr=/
