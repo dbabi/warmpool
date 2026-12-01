@@ -49,6 +49,14 @@ func TestPrewarmKeepRunning(t *testing.T) {
 		if resumed == keep {
 			t.Fatalf("keep=%v: Resume ran=%v", keep, resumed)
 		}
+		// A paused pool VM's claim reports how long it sat paused (#9).
+		paused := false
+		for _, p := range mc.Phases[before:] {
+			paused = paused || p.Name == "paused" && p.Dur > 0
+		}
+		if paused == keep {
+			t.Fatalf("keep=%v: a %q phase at the claim: %v (%+v)", keep, "paused", paused, mc.Phases[before:])
+		}
 		if err := mc.Init(ctx); err != nil {
 			t.Fatal(err)
 		}

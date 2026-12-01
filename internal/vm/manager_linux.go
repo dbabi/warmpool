@@ -78,6 +78,9 @@ type Machine struct {
 	// paused is true while the vCPUs are stopped (a restore without
 	// Resume, or Prewarm that paused again).
 	paused atomic.Bool
+	// pausedAt is when the vCPUs last stopped: at a paused load or at the
+	// end of Prewarm. Resume reports the wait as the phase "paused" (#9).
+	pausedAt time.Time
 
 	destroyOnce sync.Once
 	destroyErr  error
@@ -397,6 +400,9 @@ func (m *Manager) Restore(ctx context.Context, name string, o RestoreOptions) (_
 	}
 	t := time.Now()
 	mc.paused.Store(!o.Resume)
+	if !o.Resume {
+		mc.pausedAt = time.Now()
+	}
 	if err := mc.api.LoadSnapshot(ctx, fc.SnapshotLoad{SnapshotPath: jailVMState, MemBackend: backend, ResumeVM: o.Resume}); err != nil {
 		return nil, fmt.Errorf("%w; firecracker log: %s", err, mc.logTail())
 	}
@@ -414,6 +420,9 @@ func (m *Manager) Restore(ctx context.Context, name string, o RestoreOptions) (_
 func (mc *Machine) Resume(ctx context.Context) error {
 	if !mc.paused.Load() {
 		return nil
+	}
+	if !mc.pausedAt.IsZero() {
+		mc.phase("paused", mc.pausedAt)
 	}
 	t := time.Now()
 	err := mc.api.Resume(ctx)
@@ -457,6 +466,9 @@ func (mc *Machine) Prewarm(ctx context.Context, argvs [][]string, keepRunning bo
 		mc.paused.Store(true)
 	}
 	mc.phase("prewarm", t)
+	if !keepRunning {
+		mc.pausedAt = time.Now() // after the phase, so "paused" starts where "prewarm" ends
+	}
 	return nil
 }
 

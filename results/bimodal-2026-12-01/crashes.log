@@ -1,0 +1,26 @@
+2026-12-01T02:23:53Z VM restarted
+2026-12-01T02:24:28Z VM died (ha.stderr.log: no longer live); chunks done: 3
+2026-12-01T02:24:41Z VM restarted
+2026-12-01T02:25:28Z VM died (ha.stderr.log: no longer live); chunks done: 3
+2026-12-01T02:25:41Z VM restarted
+2026-12-01T02:26:17Z VM died (ha.stderr.log: no longer live); chunks done: 3
+2026-12-01T02:26:28Z VM restarted
+2026-12-01T02:33:15Z VM restarted
+2026-12-01T02:40:03Z VM restarted
+2026-12-01T02:26Z the VM crash left templates bimodal-2 and bimodal-3 with empty meta.json and ws.json (#53). With the #53 fix, warmpoold moved both aside and built them again at 02:50Z and 02:52Z; chunks run on the rebuilt templates.
+2026-12-01T02:52:04Z VM restarted
+2026-12-01T02:52:51Z VM died (ha.stderr.log: no longer live); chunks done: 4
+2026-12-01T02:53:16Z VM restarted
+2026-12-01T02:53:52Z VM died (ha.stderr.log: no longer live); chunks done: 4
+2026-12-01T02:54:18Z VM restarted
+2026-12-01T02:54:55Z VM died (ha.stderr.log: no longer live); chunks done: 4
+2026-12-01T02:55:20Z VM restarted
+2026-12-01T02:55:57Z VM died (ha.stderr.log: no longer live); chunks done: 4
+2026-12-01T02:56:16Z VM restarted
+2026-12-01T02:56:41Z VM died (ha.stderr.log: no longer live); chunks done: 4
+2026-12-01T02:56:59Z VM restarted
+2026-12-01T02:57:25Z VM died (ha.stderr.log: no longer live); chunks done: 4
+2026-12-01T03:28:58Z VM started (Mac load { 28.02 36.50 53.14 })
+2026-12-01T03:29:33Z VM died (Mac load { 27.23 35.43 52.09 })
+2026-12-01T03:33:14Z VM started (Mac load { 22.33 28.80 45.41 })
+2026-12-01T03:33:29Z stopped the run by hand: the VM died 35 s and 3 min after the 03:28:58Z start at Mac load 24-27, so the trigger is this workload (uffd, prefetch, prewarm, pool 4), not only the Mac's load; 1 of 15 chunks done
