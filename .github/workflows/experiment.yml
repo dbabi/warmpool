@@ -60,7 +60,7 @@ jobs:
           echo "A: 8249d3d, B: $(git rev-parse --short HEAD), both built on the runner with $(go version | cut -d' ' -f3)" | tee "$OUTDIR/binaries.txt"
       - name: isolation, egress off (as scripts/isolation-run.sh does in the Lima VM)
         run: |
-          sudo bash -c '
+          sudo env OUTDIR="$OUTDIR" bash -c '
             setsid nohup bin/linux/warmpoold -pool 4 -max-sessions 10 > "$OUTDIR/isolation-off.daemon.log" 2>&1 < /dev/null &
             for i in $(seq 600); do curl -sf --unix-socket /run/warmpool/warmpool.sock http://localhost/v1/stats | grep -q "\"ready\":4" && break; sleep 0.2; done
             hostip=$(ip -4 -o addr show scope global | awk "{print \$4}" | cut -d/ -f1 | head -1)
