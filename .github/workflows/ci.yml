@@ -74,7 +74,7 @@ jobs:
         run: go test -race -count=1 ./...
 
   kvm:
-    name: kvm (x86_64, nested; boot, snapshot, restore, prewarm, RNG)
+    name: kvm (x86_64, nested; boot, snapshot, restore, prewarm, RNG, egress)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -119,7 +119,8 @@ jobs:
             WARMPOOL_INTEGRATION=1 WARMPOOL_RNG=1 TMPDIR=/srv/warmpool/tmp \
             go test -race -count=1 -v -skip '^TestDebugTimings$' ./internal/vm/ 2>&1 | tee kvm.log
           if grep -q -- '--- SKIP' kvm.log; then echo "a KVM test skipped"; exit 1; fi
-          for t in TestBootSnapshotRestore TestPrewarmKeepRunning TestCloneRNGWithoutInit TestCloneFromJail TestCloneReachesHostAfterSnapshot; do
+          for t in TestBootSnapshotRestore TestPrewarmKeepRunning TestCloneRNGWithoutInit TestCloneFromJail TestCloneReachesHostAfterSnapshot \
+            TestEgressRelayFromGuest TestEgressClosedBeforeClaim TestEgressTeardown TestEgressSnapshot; do
             grep -q -- "--- PASS: $t " kvm.log || { echo "$t did not pass"; exit 1; }
           done
       - name: Firecracker logs on failure

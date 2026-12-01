@@ -563,7 +563,7 @@ These need root but no KVM. They run in CI's root job, which already runs the uf
 
 ### 9.3 KVM integration tests
 
-These run with `WARMPOOL_INTEGRATION=1`, in the Lima VM and in CI's `kvm` job. They use a fake gateway: Unix servers in the test process. Only an unexported test hook lets the relay accept uid 0 as the gateway.
+These run with `WARMPOOL_INTEGRATION=1`, in the Lima VM and in CI's `kvm` job. They use a fake gateway: Unix servers in the test process. Only the relay's `Peer` hook, which warmpoold never sets, lets it accept uid 0 as the gateway.
 
 15. **Relay.** Restore, then `Arm`. `nc` in the guest reaches the fake gateway on both ports. 8 MiB each way arrive with the same SHA-256 on both sides. This is #6's "a test that reaches a stand-in from a guest".
 16. **Closed before the claim.** `Restore`, then `Prewarm` with keepRunning, and no `Arm`. The guest's connect is refused in under 100 ms, and `ss -ltn` in the namespace lists nothing.
