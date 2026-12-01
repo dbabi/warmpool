@@ -212,7 +212,10 @@ POST /v1/sessions
   the features it needs (agent-gateway 751eca8 or later). It then adds no gateway session,
   and each egress connection gets a 503. `scripts/setup-host.sh` makes the gateway's user
   and dirs, and `scripts/gateway.sh start` runs agent-gateway at a pinned commit, as the
-  tests do.
+  tests do. Measured on x86_64 nested KVM
+  ([`results/ab-egress-2026-12-01/`](results/ab-egress-2026-12-01/)): with egress on, a
+  claim's first exec comes 0.43 ms later at p50 (1.16 ms on a pool miss), a small model call
+  takes 0.85 ms more than from the host, and one session's tunnel moves 722 MB/s.
 - **Rootfs**: `cp --reflink=always` on an XFS (reflink=1) filesystem, so the copy takes
   constant time and shares blocks until written.
 - **Snapshots**: `POST /snapshot` pauses the VM, writes vmstate + memory, reflinks the disk

@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-11-30 MST. v0 is done. Published at https://github.com/dbabi/warmpool; changes land
+Updated 2026-12-01 MST. v0 is done. Published at https://github.com/dbabi/warmpool; changes land
 through squash-merged pull requests.
 
 ## v0 done criteria
@@ -27,7 +27,7 @@ through squash-merged pull requests.
   address (`-listen-tls`), and `warmpool-scheduler` places sessions on hosts (warm hits
   first, then free VMs) and routes by the host in the session id. Unit-tested with fake
   hosts and a minted CA; not run across real hosts.
-- **Egress (#6), first steps:** the design is decided (`docs/design/egress.md`); tap0 has
+- **Egress (#6), built and measured:** the design is decided (`docs/design/egress.md`); tap0 has
   the same MAC in every netns (W1); `internal/egress`, the relay data path, is built and
   tested as root in scratch netns but not wired in (W2). Its Registrar, which keeps the
   gateway's sessions in sync over the admin socket, and the session key and env are
@@ -41,7 +41,18 @@ through squash-merged pull requests.
   agent-gateway at a pinned commit (W5, `results/isolation/2026-12-01-egress/`, on x86_64
   nested KVM in CI). Each of 8 sessions reaches only its allowlisted host, with TLS end to
   end. Another session's key gets 403 `wrong_session`, and so does a key taken from a saved
-  template. A flood stays bounded, and nothing is left behind at Destroy.
+  template. A flood stays bounded, and nothing is left behind at Destroy. W6 measured the
+  design's section 10 on x86_64 nested KVM in CI (`results/ab-egress-2026-12-01/`). Egress
+  itself takes 27-47 µs at p50 on the claim path, but with it a claim's first exec comes
+  0.43 ms later at p50 on a pool hit and 1.16 ms later on a pool miss. The pool miss
+  narrowly fails the design's gate: the interval of C − B is [+0.397, +2.159] ms, over 2 ms.
+  A small model call takes 0.85 ms more from the guest than from the host, against the
+  0.1-0.3 ms expected. One session's tunnel moves 722 MB/s, and 4 or 8 together about
+  1 GB/s, which is what the runner's 4 vCPUs allow. A snapshot stalls a tunnel only for its
+  pause. Without W1, all 20 clones of a template waited 30 s for the host's first answer;
+  with it, none waited. The two misses are follow-ups, and so are two fixes to the bench:
+  10.3's tap-plus-relay baseline must run the same probe as the full path, and 10.2's first
+  call needs a client that does not half-close. The Lima runs wait for #10.
 - Memory per pooled VM is measured (#7, `results/memory-2026-11-30/`): uffd 8.7 MiB of
   private memory per VM, the File backend with a running pool 3.1 MiB at 1.7-1.9x the VMs
   per GiB for ~20 ms more at p50. KSM was measured and removed (DECISIONS.md).
@@ -91,9 +102,10 @@ through squash-merged pull requests.
 4. A long stress run, to confirm the crash is Mac-only.
 
 ## Next
-- Egress (#6), step W6: the A/B of the claim path with egress off and on, the other
-  measurements of the design's section 10, and the README's text on what a session can
-  reach. The Lima run of W5 waits for a VM that stays up (#10).
+- Egress (#6) follow-ups: the two misses of the design's section 10 (the claim on a pool
+  miss, and small model calls) and the two fixes to the bench. Each miss has a hypothesis
+  and a next measurement in `results/ab-egress-2026-12-01/`. The Lima runs of W5 and W6
+  wait for a VM that stays up (#10).
 - The paused-pool bimodality (#9): found and fixed on x86 nested KVM in CI. The latency
   follows the template, through the pages its working set missed. Measuring the fix on the
   Mac waits for a Lima VM that stays up under prewarm (#10).
