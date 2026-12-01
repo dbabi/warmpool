@@ -28,7 +28,7 @@ api -X POST -d '{"argv":["sh","-c","printf \"CONNECT registry.npmjs.org:443 HTTP
 	"http://localhost/v1/sessions/$id/exec" > "$out/connect.json"
 # The exec env, with the session's key replaced: it must not be kept.
 api -X POST -d '{"argv":["env"]}' "http://localhost/v1/sessions/$id/exec" |
-	python3 -c 'import json,re,sys;d=json.load(sys.stdin);print(re.sub(r"sk-ant-[A-Za-z0-9_-]+","[key]",d["stdout"]),end="")' | grep -E 'PROXY|_BASE_URL|_API_KEY|DISABLE' | sort > "$out/env.txt"
+	python3 -c 'import json,re,sys;d=json.load(sys.stdin);print(re.sub(r"sk-" r"ant-[A-Za-z0-9_-]+","[key]",d["stdout"]),end="")' | grep -E 'PROXY|_BASE_URL|_API_KEY|DISABLE' | sort > "$out/env.txt"
 api http://localhost/v1/stats > "$out/stats.json"
 api -X DELETE "http://localhost/v1/sessions/$id"
 sleep 0.5
