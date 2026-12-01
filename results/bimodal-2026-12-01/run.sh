@@ -6,7 +6,7 @@
 # skips templates that exist and chunks that have their .json.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-out=results/bimodal-2026-12-01
+out=${OUT:-results/bimodal-2026-12-01}
 S=/run/warmpool/warmpool.sock
 api() { curl -sf --unix-socket $S "$@"; }
 flags="-mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch -prewarm -refill-delay 500ms"
