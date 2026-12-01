@@ -178,7 +178,10 @@ POST /v1/sessions
 - **Per session**: jailer chroot `/srv/warmpool/state/jail/firecracker/<id>/root`, uid
   `30000+slot`, cgroup `warmpool/<id>` (memory.max, pids.max), netns `warmpool-<id>` with
   `tap0` 172.16.0.1/30. Every guest is 172.16.0.2. Nothing is routed out of the netns, so
-  guests have no egress.
+  guests have no egress. Brokered egress through agent-gateway is being built behind
+  `-egress-gateway DIR` (off by default, #6, `docs/design/egress.md`). It needs gateway
+  features that are not merged yet. Without them, warmpoold adds no gateway session, and
+  each egress connection gets a 503.
 - **Rootfs**: `cp --reflink=always` on an XFS (reflink=1) filesystem, so the copy takes
   constant time and shares blocks until written.
 - **Snapshots**: `POST /snapshot` pauses the VM, writes vmstate + memory, reflinks the disk
@@ -224,7 +227,7 @@ cmd/warmpool-scheduler  sessions across several warmpoold hosts, over mutual TLS
 internal/pool        generic warm pool (fill to target, bounded refill, backoff, FIFO)
 internal/service     sessions over pools + launcher interfaces, VM budget, admission
 internal/sched       placement and routing across hosts
-internal/egress      brokered egress relay (not wired yet, #6)
+internal/egress      brokered egress: relay, gateway Registrar, session key and env (#6)
 internal/api         HTTP handlers, loopback/Host checks, mutual TLS listener
 internal/vm          jailer, netns, reflink, boot/restore/snapshot/destroy
 internal/uffd        userfaultfd page server

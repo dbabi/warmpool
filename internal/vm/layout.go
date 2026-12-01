@@ -57,6 +57,9 @@ type Config struct {
 	CgroupName  string // parent cgroup v2 directory name
 	NetnsPrefix string // network namespaces are named NetnsPrefix + VM id
 	BootArgs    string // extra kernel args
+	// Egress binds each VM's egress endpoint in its netns at prepare
+	// (docs/design/egress.md); a claim arms it. Off, nothing of it runs.
+	Egress bool
 }
 
 // Defaults fills unset fields.

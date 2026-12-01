@@ -33,6 +33,11 @@ type fakeSvc struct {
 	lastExec service.ExecRequest
 }
 
+// withEgress is a Service with the optional egress stats.
+type withEgress struct{ *fakeSvc }
+
+func (withEgress) Egress() any { return map[string]bool{"connected": false} }
+
 func newFakeSvc() *fakeSvc {
 	return &fakeSvc{sessions: map[string]*service.Session{}, files: map[string][]byte{}}
 }
@@ -152,8 +157,12 @@ func TestAPIFlow(t *testing.T) {
 		t.Fatalf("snapshot: %d", rec.Code)
 	}
 	if rec := do(t, h, "GET", "/v1/stats", ""); !strings.Contains(rec.Body.String(), `"pool":{"target":2,"ready":1,`) ||
-		!strings.Contains(rec.Body.String(), `"alt":{"target":3,"ready":3,`) {
+		!strings.Contains(rec.Body.String(), `"alt":{"target":3,"ready":3,`) || strings.Contains(rec.Body.String(), `"egress"`) {
 		t.Fatalf("stats: %s", rec.Body)
+	}
+	eh := Handler(withEgress{f}, func() any { return nil })
+	if rec := do(t, eh, "GET", "/v1/stats", ""); !strings.Contains(rec.Body.String(), `"egress":{"connected":false}`) {
+		t.Fatalf("stats with egress: %s", rec.Body)
 	}
 	if rec := do(t, h, "GET", "/v1/templates", ""); rec.Body.String() != "[\"base\"]\n" {
 		t.Fatalf("templates: %s", rec.Body)

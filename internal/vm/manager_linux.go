@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dbabi/warmpool/internal/agentproto"
+	"github.com/dbabi/warmpool/internal/egress"
 	"github.com/dbabi/warmpool/internal/fc"
 	"github.com/dbabi/warmpool/internal/uffd"
 	"golang.org/x/sys/unix"
@@ -74,6 +75,7 @@ type Machine struct {
 	api  *fc.Client
 	uf   *uffd.Handler
 	logf *os.File
+	ep   *egress.Endpoint // with Config.Egress: bound at prepare, armed at the claim
 
 	// paused is true while the vCPUs are stopped (a restore without
 	// Resume, or Prewarm that paused again).
@@ -194,8 +196,27 @@ func (m *Manager) prepare(rootfsSrc string, extra map[string]string) (_ *Machine
 	if err := runIP([]byte(batch), "-n", ns, "-batch", "-"); err != nil {
 		return mc, err
 	}
-	mc.phase("netns", t)
+	t = mc.phase("netns", t)
+	if m.cfg.Egress {
+		if mc.ep, err = egress.Bind("/var/run/netns/" + ns); err != nil {
+			return mc, err
+		}
+		mc.phase("egress-bind", t)
+	}
 	return mc, nil
+}
+
+// Arm starts the VM's egress endpoint, relaying as gateway session name.
+func (mc *Machine) Arm(r *egress.Relay, name string) error {
+	if mc.ep == nil {
+		return errors.New("vm: no egress endpoint (egress is off)")
+	}
+	t := time.Now()
+	if err := mc.ep.Arm(r, name); err != nil {
+		return err
+	}
+	mc.phase("egress", t)
+	return nil
 }
 
 // spawn starts Firecracker under the jailer and waits for its API socket.
@@ -748,6 +769,10 @@ func (mc *Machine) destroy() error {
 	}
 	if mc.logf != nil {
 		_ = mc.logf.Close()
+	}
+	// Before the netns goes: a socket left in it would keep it alive.
+	if mc.ep != nil {
+		mc.ep.Close()
 	}
 	if err := removeJail(filepath.Dir(m.cfg.jailDir(mc.ID)), m.cgroupDir(), m.cfg.NetnsPrefix, mc.ID); err != nil {
 		errs = append(errs, err)

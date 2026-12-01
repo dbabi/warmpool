@@ -25,6 +25,9 @@ type Machine interface {
 	// (and leaves it paused). It may be a no-op.
 	Warm(ctx context.Context) error
 	Call(ctx context.Context, req *agentproto.Request) (*agentproto.Response, error)
+	// Arm runs once at the claim, after Init. It returns the env that goes
+	// in front of each exec's own env (the session's egress), or nil.
+	Arm(ctx context.Context) ([]string, error)
 	Snapshot(ctx context.Context, template string) error
 	Destroy() error
 	Info() MachineInfo
@@ -144,6 +147,7 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	slots  chan struct{} // one per agent call in flight (CallSlots)
+	env    []string      // from Arm: in front of each exec's env
 }
 
 // CallSlots bounds a session's agent calls in flight; more wait for a slot.
@@ -598,8 +602,13 @@ func (s *Service) Create(ctx context.Context, template string, mode Mode) (*Sess
 		_ = s.destroyVM(m)
 		return nil, s.shutdownErr(fmt.Errorf("init: %w", err))
 	}
+	env, err := m.Arm(ctx)
+	if err != nil {
+		_ = s.destroyVM(m)
+		return nil, s.shutdownErr(fmt.Errorf("arm: %w", err))
+	}
 	sess := &Session{ID: m.ID(), Source: src, Created: start.UTC(), CreateNS: time.Since(start), m: m,
-		slots: make(chan struct{}, CallSlots)}
+		slots: make(chan struct{}, CallSlots), env: env}
 	sess.ctx, sess.cancel = context.WithCancel(s.ctx)
 	if src != SourceCold {
 		sess.Template = template
@@ -842,13 +851,6 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 	if len(r.Argv) == 0 {
 		return nil, fmt.Errorf("%w: empty argv", ErrBadRequest)
 	}
-	n := len(r.Dir)
-	for _, a := range slices.Concat(r.Argv, r.Env) {
-		n += len(a)
-	}
-	if n > MaxArgs {
-		return nil, fmt.Errorf("%w: argv, env and dir over %d bytes", ErrBadRequest, MaxArgs)
-	}
 	// Compare before converting: a large TimeoutMS times time.Millisecond
 	// wraps around, possibly to under a millisecond (0 to the agent: none).
 	timeout := MaxExecTimeout
@@ -857,9 +859,22 @@ func (s *Service) Exec(ctx context.Context, id string, r ExecRequest) (*ExecResu
 	}
 	var out *ExecResult
 	err := s.with(ctx, id, false, func(sess *Session) error {
+		// The session's env goes first, so the request's own wins (the
+		// agent keeps the last value of each key), and counts toward MaxArgs.
+		env := r.Env
+		if sess.env != nil {
+			env = slices.Concat(sess.env, r.Env)
+		}
+		n := len(r.Dir)
+		for _, a := range slices.Concat(r.Argv, env) {
+			n += len(a)
+		}
+		if n > MaxArgs {
+			return fmt.Errorf("%w: argv, env and dir over %d bytes", ErrBadRequest, MaxArgs)
+		}
 		// The guest enforces the timeout; the host deadline is a backstop.
 		resp, dur, err := sess.call(ctx, timeout+5*time.Second, &agentproto.Request{Op: agentproto.OpExec, Argv: r.Argv,
-			Env: r.Env, Dir: r.Dir, Stdin: []byte(r.Stdin), TimeoutMS: int(timeout / time.Millisecond)})
+			Env: env, Dir: r.Dir, Stdin: []byte(r.Stdin), TimeoutMS: int(timeout / time.Millisecond)})
 		if err != nil {
 			return err
 		}

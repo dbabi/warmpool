@@ -80,6 +80,9 @@ type Relay struct {
 	refusing chan struct{}
 	mu       sync.Mutex
 	refused  map[string]int64
+	armed    int           // sessions not closed
+	waits    int64         // connections that waited for Ready
+	waitMax  time.Duration // the longest of those waits
 
 	// readyWait and the bucket's clock are changed by tests only.
 	readyWait time.Duration
@@ -117,6 +120,31 @@ func (r *Relay) Refused() map[string]int64 {
 		out[k] = v
 	}
 	return out
+}
+
+// Stats is the relay as /v1/stats shows it.
+type Stats struct {
+	Armed        int              `json:"armed"` // sessions armed and not closed
+	Open         int              `json:"open"`  // relayed connections
+	Refused      map[string]int64 `json:"refused"`
+	ReadyWaits   int64            `json:"ready_waits"` // connections that arrived before the gateway's ack
+	ReadyWaitMax time.Duration    `json:"ready_wait_max_ns"`
+}
+
+// Stats returns the relay's counts.
+func (r *Relay) Stats() Stats {
+	r.init()
+	refused := r.Refused()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return Stats{Armed: r.armed, Open: len(r.relayed), Refused: refused, ReadyWaits: r.waits, ReadyWaitMax: r.waitMax}
+}
+
+func (r *Relay) waited(d time.Duration) {
+	r.mu.Lock()
+	r.waits++
+	r.waitMax = max(r.waitMax, d)
+	r.mu.Unlock()
 }
 
 func (r *Relay) count(reason string) {
@@ -160,6 +188,9 @@ func (r *Relay) NewSession(name string) (*Session, error) {
 		return nil, errors.New("egress: no Ready")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	r.mu.Lock()
+	r.armed++
+	r.mu.Unlock()
 	return &Session{
 		r: r, name: name, ctx: ctx, cancel: cancel,
 		bucket: &bucket{rate: r.Limits.Rate, burst: float64(r.Limits.Burst), tokens: float64(r.Limits.Burst), now: r.now, sleep: r.sleep},
@@ -198,6 +229,9 @@ func (s *Session) Close() {
 		conns = append(conns, c)
 	}
 	s.mu.Unlock()
+	s.r.mu.Lock()
+	s.r.armed--
+	s.r.mu.Unlock()
 	s.cancel()
 	for _, l := range lns {
 		l.Close()
@@ -321,14 +355,22 @@ func (s *Session) relay(c net.Conn, k Kind) {
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
+		ready := s.r.Ready(s.name)
 		select {
-		case <-s.r.Ready(s.name):
-		case <-deadline.C:
-			s.refuseNow(c, "gateway_unavailable")
-			return
-		case <-s.ctx.Done():
-			abort(c)
-			return
+		case <-ready:
+		default:
+			start := time.Now()
+			select {
+			case <-ready:
+				s.r.waited(time.Since(start))
+			case <-deadline.C:
+				s.r.waited(time.Since(start))
+				s.refuseNow(c, "gateway_unavailable")
+				return
+			case <-s.ctx.Done():
+				abort(c)
+				return
+			}
 		}
 		var err error
 		if up, err = s.dial(k); errors.Is(err, errPeer) {

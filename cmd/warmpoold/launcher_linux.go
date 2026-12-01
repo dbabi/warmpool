@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/dbabi/warmpool/internal/egress"
 	"github.com/dbabi/warmpool/internal/service"
 	"github.com/dbabi/warmpool/internal/vm"
 )
@@ -19,12 +20,48 @@ type launcher struct {
 	prefetch bool
 	prewarm  bool
 	running  bool
+	eg       *egressDeps // nil: egress is off
+}
+
+// egressDeps is what -egress-gateway adds: the gateway's sessions, and the
+// relay that every armed endpoint copies to.
+type egressDeps struct {
+	reg   *egress.Registrar
+	relay *egress.Relay
 }
 
 type machine struct {
 	*vm.Machine
 	prewarm bool
 	running bool // pool VMs wait with vCPUs running instead of paused
+	eg      *egressDeps
+}
+
+// Arm gives a claimed session its egress: a fresh key, registered with the
+// gateway before the endpoint listens, so no connection waits on a name
+// the Registrar does not know; then the env that points at it.
+func (m machine) Arm(context.Context) ([]string, error) {
+	if m.eg == nil {
+		return nil, nil
+	}
+	name, key := "wp-"+m.Machine.ID, egress.Mint()
+	m.eg.reg.Add(name, key)
+	if err := m.Machine.Arm(m.eg.relay, name); err != nil {
+		m.eg.reg.Revoke(name)
+		return nil, err
+	}
+	return egress.Env(key), nil
+}
+
+// Destroy tears the VM down, its endpoint included, then queues the
+// revoke of its gateway session without waiting for the ack: with the
+// endpoint gone, nothing can use the session any more.
+func (m machine) Destroy() error {
+	err := m.Machine.Destroy()
+	if m.eg != nil {
+		m.eg.reg.Revoke("wp-" + m.Machine.ID)
+	}
+	return err
 }
 
 func (m machine) Warm(ctx context.Context) error {
@@ -96,7 +133,7 @@ func (l launcher) Restore(ctx context.Context, template string, paused bool) (se
 	if err != nil {
 		return nil, err
 	}
-	return machine{mc, l.prewarm, l.running}, nil
+	return machine{mc, l.prewarm, l.running, l.eg}, nil
 }
 
 func (l launcher) Boot(ctx context.Context) (service.Machine, error) {
@@ -104,7 +141,7 @@ func (l launcher) Boot(ctx context.Context) (service.Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return machine{mc, false, false}, nil
+	return machine{mc, false, false, l.eg}, nil
 }
 
 func (l launcher) HasTemplate(name string) bool {

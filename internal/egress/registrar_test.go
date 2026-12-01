@@ -188,8 +188,10 @@ func TestRegistrarCallsKeepTheirOrder(t *testing.T) {
 	run(t, r)
 	waitFor(t, "the sync", func() bool { return r.Status().Connected })
 	kb := Mint()
+	r.Revoke("wp-never") // never added, so no call
 	r.Add("wp-a", Mint())
 	r.Add("wp-b", kb)
+	r.Revoke("wp-a")
 	r.Revoke("wp-a")
 	r.Add("wp-c", Mint())
 	waitFor(t, "the add of wp-c", func() bool { return isClosed(r.Ready("wp-c")) })

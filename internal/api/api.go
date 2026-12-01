@@ -38,6 +38,10 @@ type Service interface {
 	VMs() service.VMStats
 }
 
+// EgressStats is an optional Service method: with it, /v1/stats has an
+// "egress" block.
+type EgressStats interface{ Egress() any }
+
 // TemplateLister lists templates for GET /v1/templates.
 type TemplateLister func() any
 
@@ -59,7 +63,11 @@ func Handler(s Service, templates TemplateLister, hosts ...string) http.Handler 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, _ *http.Request) {
 		// "pool" is the default template's, as before; "pools" has every template's.
-		writeJSON(w, http.StatusOK, map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "vms": s.VMs(), "sessions": len(s.List())})
+		st := map[string]any{"pool": s.PoolStats(), "pools": s.PoolsStats(), "vms": s.VMs(), "sessions": len(s.List())}
+		if e, ok := s.(EgressStats); ok {
+			st["egress"] = e.Egress()
+		}
+		writeJSON(w, http.StatusOK, st)
 	})
 	mux.HandleFunc("GET /v1/templates", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, templates())

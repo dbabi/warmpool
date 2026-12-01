@@ -1,0 +1,5 @@
+2026/12/01 03:50:28.275545 building template "base" from a cold boot
+2026/12/01 03:50:29.248583 template base ready (256 MiB, phases [{Name:jail Dur:2.066728ms} {Name:netns Dur:3.842028ms} {Name:spawn Dur:11.865679ms} {Name:configure+start Dur:13.803328ms} {Name:agent Dur:725.521977ms}])
+2026/12/01 03:50:29.374327 template base: recorded working set of 1964 faults (&{Faults:1966 Copied:1845 Zero:121 Prefetched:0 Exists:0 HandshakeDur:8.187257ms})
+2026/12/01 03:50:29.422617 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/12/01 03:50:36.921088 shutting down: destroying sessions and pool

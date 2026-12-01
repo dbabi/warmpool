@@ -10,13 +10,34 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
+	"github.com/dbabi/warmpool/internal/egress"
 	"github.com/dbabi/warmpool/internal/vm"
 )
+
+// checkEgress checks -egress-gateway and -egress-user, and returns the
+// gateway's uid: the user exists and is not root, and the dir is a real
+// directory that only that user can write (docs/design/egress.md, 4.4).
+// warmpoold dials sockets in it as root, so it trusts nothing else.
+func checkEgress(dir, name string, lookup func(string) (*user.User, error)) (uint32, error) {
+	u, err := lookup(name)
+	if err != nil {
+		return 0, fmt.Errorf("-egress-user: %w", err)
+	}
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil || uid == 0 {
+		return 0, fmt.Errorf("-egress-user %s has uid %s: the gateway must run as its own user, never root", name, u.Uid)
+	}
+	if err := egress.CheckDir(dir, uint32(uid)); err != nil {
+		return 0, fmt.Errorf("-egress-gateway: %w", err)
+	}
+	return uint32(uid), nil
+}
 
 // checkCounts rejects session and pool counts that the service or the pool
 // would replace with a default. MaxVMs is computed from the flags, so it
