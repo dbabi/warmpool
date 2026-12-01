@@ -5,8 +5,8 @@
 # on the Mac (run.sh). Run in the Lima VM: scripts/vm.sh <this file>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-out=results/egress-wiring-2026-12-01/ab
-mkdir -p $out/A $out/B
+out=${OUT:-results/egress-wiring-2026-12-01/ab}
+mkdir -p "$out/A" "$out/B"
 S=/run/warmpool/warmpool.sock
 flags="-mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch -prewarm -pool-running -refill-delay 500ms"
 stop() { pkill -TERM -x warmpoold || true; for _ in $(seq 100); do pgrep -x warmpoold > /dev/null || return 0; sleep 0.2; done; }

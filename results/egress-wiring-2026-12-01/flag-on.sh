@@ -6,8 +6,8 @@
 # the Lima VM: scripts/vm.sh <this file>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-out=results/egress-wiring-2026-12-01/flag-on
-mkdir -p $out
+out=${OUT:-results/egress-wiring-2026-12-01/flag-on}
+mkdir -p "$out"
 S=/run/warmpool/warmpool.sock
 api() { curl -sf --unix-socket $S "$@"; }
 id -u warmpool-gw > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin warmpool-gw
@@ -19,21 +19,21 @@ standin=$!
 trap 'kill $standin 2> /dev/null || true; pkill -TERM -x warmpoold || true' EXIT
 pkill -TERM -x warmpoold || true
 sleep 1
-setsid nohup bin/linux/warmpoold -pool 1 -egress-gateway /run/warmpool-gw > $out/daemon.log 2>&1 < /dev/null &
+setsid nohup bin/linux/warmpoold -pool 1 -egress-gateway /run/warmpool-gw > "$out/daemon.log" 2>&1 < /dev/null &
 for _ in $(seq 600); do api http://localhost/v1/stats 2> /dev/null | grep -q '"ready":1' && break; sleep 0.2; done
-api -X POST -d '{}' http://localhost/v1/sessions > $out/create.json
-id=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['id'])" $out/create.json)
+api -X POST -d '{}' http://localhost/v1/sessions > "$out/create.json"
+id=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['id'])" "$out/create.json")
 # The proxy endpoint, as a guest's HTTPS_PROXY client would use it.
 api -X POST -d '{"argv":["sh","-c","printf \"CONNECT registry.npmjs.org:443 HTTP/1.1\\r\\nHost: registry.npmjs.org:443\\r\\n\\r\\n\" | nc -w 5 172.16.0.1 18151"]}' \
-	"http://localhost/v1/sessions/$id/exec" > $out/connect.json
+	"http://localhost/v1/sessions/$id/exec" > "$out/connect.json"
 # The exec env, with the session's key replaced: it must not be kept.
 api -X POST -d '{"argv":["env"]}' "http://localhost/v1/sessions/$id/exec" |
-	python3 -c 'import json,re,sys;d=json.load(sys.stdin);print(re.sub(r"sk-ant-[A-Za-z0-9_-]+","[key]",d["stdout"]),end="")' | grep -E 'PROXY|_BASE_URL|_API_KEY|DISABLE' | sort > $out/env.txt
-api http://localhost/v1/stats > $out/stats.json
+	python3 -c 'import json,re,sys;d=json.load(sys.stdin);print(re.sub(r"sk-ant-[A-Za-z0-9_-]+","[key]",d["stdout"]),end="")' | grep -E 'PROXY|_BASE_URL|_API_KEY|DISABLE' | sort > "$out/env.txt"
+api http://localhost/v1/stats > "$out/stats.json"
 api -X DELETE "http://localhost/v1/sessions/$id"
 sleep 0.5
-api http://localhost/v1/stats > $out/stats-after.json
-cp /run/warmpool-gw/calls.txt $out/admin-calls.txt
+api http://localhost/v1/stats > "$out/stats-after.json"
+cp /run/warmpool-gw/calls.txt "$out/admin-calls.txt"
 python3 - "$out" << 'PY'
 import json, sys
 out = sys.argv[1]

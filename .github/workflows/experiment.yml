@@ -1,0 +1,81 @@
+name: experiment
+
+# Runs that need a nested KVM that stays up, when the Lima VM does not (#10).
+# Only a push to an exp-* branch starts it, never main or a PR. Its results
+# come back as an artifact and are committed through a PR.
+on:
+  push:
+    branches: ['exp-*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  w3:
+    name: W3 checks (x86_64, nested KVM; #6)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OUTDIR: ${{ github.workspace }}/exp-out
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # arm A is built from main before W3
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: /dev/kvm for the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          mkdir -p "$OUTDIR"
+          { lscpu | grep -E 'Model name|^CPU\(s\)|Hypervisor'; uname -r; free -m | head -2; } | tee "$OUTDIR/runner.txt"
+      - name: packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q xfsprogs
+      - name: inputs (pinned by SHA-256, as in ci.yml)
+        run: |
+          sudo install -d -o "$USER" /opt/warmpool
+          cd /opt/warmpool
+          fetch() { curl -sSfL --retry 3 --retry-all-errors -o "$1" "$2" && echo "$3  $1" | sha256sum -c -; }
+          fetch fc.tgz https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+          tar xzf fc.tgz
+          fetch vmlinux https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/x86_64/vmlinux-6.1.155 e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2
+          fetch alpine.tgz https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012
+      - name: setup-host, build arm B (this commit) and arm A (8249d3d)
+        run: |
+          go mod download
+          as_root() { sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" GOFLAGS=-buildvcs=false "$@"; }
+          as_root env WARMPOOL_XFS_SIZE=8G scripts/setup-host.sh
+          as_root scripts/build.sh
+          mkdir -p bin/ab-egress-A bin/ab-egress-B
+          cp bin/linux/warmpoold bin/ab-egress-B/
+          git worktree add -q --detach /tmp/warmpool-a 8249d3d
+          (cd /tmp/warmpool-a && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/bin/ab-egress-A/" ./cmd/warmpoold)
+          echo "A: 8249d3d, B: $(git rev-parse --short HEAD), both built on the runner with $(go version | cut -d' ' -f3)" | tee "$OUTDIR/binaries.txt"
+      - name: isolation, egress off (as scripts/isolation-run.sh does in the Lima VM)
+        run: |
+          sudo bash -c '
+            setsid nohup bin/linux/warmpoold -pool 4 -max-sessions 10 > "$OUTDIR/isolation-off.daemon.log" 2>&1 < /dev/null &
+            for i in $(seq 600); do curl -sf --unix-socket /run/warmpool/warmpool.sock http://localhost/v1/stats | grep -q "\"ready\":4" && break; sleep 0.2; done
+            hostip=$(ip -4 -o addr show scope global | awk "{print \$4}" | cut -d/ -f1 | head -1)
+            rc=0
+            bin/linux/warmpool isolation -n 8 -host-ip "$hostip" -out "$OUTDIR/isolation-off" || rc=$?
+            pkill -TERM -x warmpoold || true; sleep 2
+            exit $rc'
+      - name: egress on, with a gateway that lacks features
+        run: sudo env OUT="$OUTDIR/flag-on" results/egress-wiring-2026-12-01/flag-on.sh | tee "$OUTDIR/flag-on.txt"
+      - name: A/B, egress off, warm-best, n = 50 per arm
+        run: sudo env OUT="$OUTDIR/ab" results/egress-wiring-2026-12-01/ab.sh | tee "$OUTDIR/ab.txt"
+      - name: results
+        if: always()
+        run: sudo chown -R "$USER" "$OUTDIR"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: w3-x86_64
+          path: exp-out/
