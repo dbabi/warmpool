@@ -1,0 +1,13 @@
+$ results/egress-registrar-2026-12-01/mutants.sh   # 4dd4629+W2b, go1.27.4 darwin/arm64, 2026-12-01T03:17:37Z
+sync keeps unknown wp-* sessions: caught by TestRegistrarSyncsAfterEachConnect
+sync revokes wpt-* too: caught by TestRegistrarSyncsAfterEachConnect
+a drop keeps Ready closed: caught by TestRegistrarSyncsAfterEachConnect
+no feature check: caught by TestRegistrarAddsNothingWithoutAFeature
+no call timeout: caught by TestRegistrarReconnectsAfterASlowCall
+no 64 KiB reply limit: caught by TestRegistrarRefusesAReplyOver64KiB
+no peer check: caught by TestRegistrarChecksThePeer
+no revokes at stop: caught by TestRegistrarFlushesRevokesAtStop
+no bound on the stop: caught by TestRegistrarFlushesRevokesAtStop
+the key in the log: caught by TestRegistrarLogs
+revokes jump the queue: caught by TestRegistrarCallsKeepTheirOrder
+unmutated: ok

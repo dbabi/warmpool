@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dbabi/warmpool/internal/agentproto"
+	"github.com/dbabi/warmpool/internal/egress"
 )
 
 type fakeSys struct {
@@ -206,6 +207,20 @@ func TestDedupEnv(t *testing.T) {
 	got := dedupEnv([]string{"A=1", "B=2", "A=3", "C", "C"})
 	if want := []string{"B=2", "A=3", "C"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// The egress env sits between the agent's base env and the request's own
+// (docs/design/egress.md, 5.4): it beats the base, and the request beats
+// it, so a request can opt one exec out with HTTPS_PROXY=.
+func TestEgressEnvPrecedence(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "ANTHROPIC_API_KEY=base"}
+	req := []string{"HTTPS_PROXY="}
+	env := dedupEnv(slices.Concat(base, egress.Env("k"), req))
+	for _, want := range []string{"PATH=/usr/bin", "ANTHROPIC_API_KEY=k", "HTTPS_PROXY=", "https_proxy=http://wp:k@172.16.0.1:18151"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("env %q lacks %q", env, want)
+		}
 	}
 }
 
