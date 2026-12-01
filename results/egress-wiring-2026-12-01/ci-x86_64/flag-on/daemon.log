@@ -1,0 +1,5 @@
+2026/12/01 03:50:39.973597 egress through the gateway in /run/warmpool-gw (user warmpool-gw)
+2026/12/01 03:50:39.973747 serving on unix:/run/warmpool/warmpool.sock (pool 1, backend uffd)
+2026/12/01 03:50:39.974599 egress: gateway: the gateway lacks session_sockets, deny_bounds, body_shares, own_addrs
+2026/12/01 03:50:42.291743 egress wp-2b3f279931f3: refused a connection: gateway_unavailable
+2026/12/01 03:50:42.875161 shutting down: destroying sessions and pool

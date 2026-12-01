@@ -1,0 +1,10 @@
+PASS the connect got 503 gateway_unavailable
+PASS after the 2 s ready wait
+PASS only hellos reached the stand-in
+PASS stats name the missing features
+PASS one endpoint armed, one refusal, one ready wait of about 2 s
+PASS nothing armed after the delete
+PASS the phases egress-bind and egress were recorded
+connect: 2044 ms, HTTP/1.1 503 Service Unavailable
+phases (ms): {'jail': 1.169466, 'netns': 4.372729, 'egress-bind': 0.061513, 'spawn': 9.987106, 'load': 11.303085, 'resume': 0.407966, 'init': 43.864086, 'egress': 0.049307}
+stand-in calls: 6 hellos
