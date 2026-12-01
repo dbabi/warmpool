@@ -39,6 +39,8 @@ func main() {
 		err = memprobe(os.Args[2:])
 	case "burst":
 		err = burst(os.Args[2:])
+	case "egress-probe": // hidden: the guest side of isolation -egress
+		err = egressProbe(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
