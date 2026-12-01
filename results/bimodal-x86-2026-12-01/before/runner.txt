@@ -1,0 +1,7 @@
+CPU(s):                                  4
+Model name:                              INTEL(R) XEON(R) PLATINUM 8573C
+CPU(s) scaling MHz:                      157%
+Hypervisor vendor:                       Microsoft
+7.0.0-1020-azure
+               total        used        free      shared  buff/cache   available
+Mem:           15982        1129       13997          45        1192       14853
