@@ -121,6 +121,12 @@ func main() {
 		log.Fatal(err)
 	}
 	l := launcher{m: m, backend: vm.Backend(*backend), prefetch: *prefetch, prewarm: *prewarm, running: *running}
+	// A template left broken by a crash (#53) would block every start.
+	if moved, err := m.QuarantineTemplate(*tmpl); err != nil {
+		log.Fatal(err)
+	} else if moved {
+		log.Printf("warning: template %q did not load; moved it aside (.broken-%s-*) to build it again", *tmpl, *tmpl)
+	}
 	if t, err := m.LoadTemplate(*tmpl); err != nil {
 		log.Printf("building template %q from a cold boot", *tmpl)
 		if err := buildTemplate(m, *tmpl); err != nil {
