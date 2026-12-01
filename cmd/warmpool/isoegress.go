@@ -9,6 +9,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,7 @@ type egressRun struct {
 	keys    []string // keys[i] is session i's key: in memory only
 	gone    []gone   // sessions teardown-sockets must find gone
 	before  before
+	execMS  int // the guest's limit on one probe's exec; 0 is a minute
 }
 
 // gone is a session whose netns inode was read while it ran.
@@ -227,7 +229,7 @@ func (e *egressRun) setup(ctx context.Context, c *client.Client, n int, each eac
 // returns its lines. With no line, the error says what the exec said.
 func (e *egressRun) probeIn(ctx context.Context, c *client.Client, id string, env []string, args ...string) ([]probeResult, error) {
 	argv := append([]string{probePath, "egress-probe", "-ca", caPath}, args...)
-	r, err := c.Exec(ctx, id, service.ExecRequest{Argv: argv, Env: env, TimeoutMS: 60000})
+	r, err := c.Exec(ctx, id, service.ExecRequest{Argv: argv, Env: env, TimeoutMS: cmp.Or(e.execMS, 60000)})
 	if err != nil {
 		return nil, err
 	}
@@ -263,9 +265,13 @@ func parseResults(s string) []probeResult {
 
 // holdScript starts the hold probe with dir in the background, waits up to
 // 15 s for its first line, and prints it.
-func holdScript(dir string) string {
-	return fmt.Sprintf("mkdir -p %[1]s && (setsid %[2]s egress-probe -ca %[3]s hold:%[1]s < /dev/null > /dev/null 2>&1 &) && "+
-		"i=0; while [ ! -s %[1]s/out ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; cat %[1]s/out", dir, probePath, caPath)
+func holdScript(dir string) string { return bgScript(dir, "hold:"+dir) }
+
+// bgScript starts the probe arg, which writes dir/out, in the background,
+// waits up to 15 s for that line, and prints it.
+func bgScript(dir, arg string) string {
+	return fmt.Sprintf("mkdir -p %[1]s && (setsid %[2]s egress-probe -ca %[3]s %[4]s < /dev/null > /dev/null 2>&1 &) && "+
+		"i=0; while [ ! -s %[1]s/out ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; cat %[1]s/out", dir, probePath, caPath, arg)
 }
 
 // triggerScript makes a hold probe use its tunnel again, waits up to 30 s
