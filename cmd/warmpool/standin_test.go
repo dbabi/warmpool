@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dbabi/warmpool/internal/egress"
 )
@@ -42,6 +43,27 @@ func TestRegistry(t *testing.T) {
 	if _, err := get(registryHost, x509.NewCertPool()); err == nil {
 		t.Error("the certificate passed without the run's CA")
 	}
+	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{ServerName: registryHost, RootCAs: roots}}}
+	resp, err := hc.Get("https://" + r.Addr() + "/bytes?n=200000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := io.Copy(io.Discard, resp.Body); n != 200000 || resp.ContentLength != 200000 {
+		t.Errorf("/bytes: %d bytes, Content-Length %d", n, resp.ContentLength)
+	}
+	resp.Body.Close()
+	if resp, err := hc.Get("https://" + r.Addr() + "/bytes?n=-1"); err != nil || resp.StatusCode != 400 {
+		t.Errorf("/bytes?n=-1: %v %v", resp, err)
+	}
+	resp, err = hc.Get("https://" + r.Addr() + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if n, _ := io.CopyN(io.Discard, resp.Body, 5*16<<10); n != 5*16<<10 || time.Since(start) < 30*time.Millisecond {
+		t.Errorf("/stream: %d bytes in %v; want 16 KiB every 10 ms", n, time.Since(start))
+	}
+	resp.Body.Close()
 }
 
 func TestVendor(t *testing.T) {

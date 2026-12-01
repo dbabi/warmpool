@@ -1,0 +1,7 @@
+=== RUN   TestEgressThroughput
+    egress_linux_test.go:497: tap and relay, 1 guests: 88.4 MB/s (1073741824 bytes of 1073741824 in 12.14 s); CPU s per GiB: this process (the relay and the sink) 0.58, firecracker 12.66
+    egress_linux_test.go:497: tap and relay, 4 guests: 253.4 MB/s (4294967296 bytes of 4294967296 in 16.95 s); CPU s per GiB: this process (the relay and the sink) 0.56, firecracker 15.87
+    egress_linux_test.go:497: tap and relay, 8 guests: 251.9 MB/s (8589934592 bytes of 8589934592 in 34.10 s); CPU s per GiB: this process (the relay and the sink) 0.56, firecracker 16.24
+--- PASS: TestEgressThroughput (66.51s)
+PASS
+ok  	github.com/dbabi/warmpool/internal/vm	66.512s

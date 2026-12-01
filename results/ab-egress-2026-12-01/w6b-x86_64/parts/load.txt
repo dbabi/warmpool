@@ -1,0 +1,10 @@
+first-use before: 0.58 0.17 0.06 1/339 3165
+first-use after: 0.58 0.26 0.10 1/348 4090
+throughput before: 0.58 0.26 0.10 1/324 4115
+throughput after: 3.84 1.02 0.35 1/349 4230
+calls before: 3.84 1.02 0.35 1/349 4231
+calls after: 1.54 0.95 0.38 1/346 4259
+idle before: 1.54 0.95 0.38 1/346 4260
+idle after: 1.42 0.93 0.37 1/346 4344
+snapshot before: 1.42 0.93 0.37 1/346 4345
+snapshot after: 1.03 0.93 0.42 1/348 4377

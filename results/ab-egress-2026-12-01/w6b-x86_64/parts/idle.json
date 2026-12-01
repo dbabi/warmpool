@@ -1,0 +1,24 @@
+{
+  "part": "idle",
+  "sessions": 8,
+  "rows": [
+    {
+      "tunnels": 0,
+      "relay_open": 0,
+      "warmpoold_rss_kib": 724364,
+      "gateway_rss_kib": 16216
+    },
+    {
+      "tunnels": 100,
+      "relay_open": 100,
+      "warmpoold_rss_kib": 756884,
+      "gateway_rss_kib": 18812
+    },
+    {
+      "tunnels": 500,
+      "relay_open": 500,
+      "warmpoold_rss_kib": 813344,
+      "gateway_rss_kib": 37200
+    }
+  ]
+}

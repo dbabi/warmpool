@@ -1,6 +1,6 @@
 # Brokered egress for warmpool sessions
 
-Design for issue #6. Status: decided (W0, DECISIONS.md, 2026-11-30); being built in the steps of section 11.
+Design for issue #6. Status: decided (W0, DECISIONS.md, 2026-11-30); built in the steps of section 11, and measured in W6 (section 10).
 
 Sources: warmpool at `6624687`, agent-gateway at `7bd9083` (GitHub main), and agentbox at `fb5f5e8` (a local read-only checkout). Line numbers refer to those commits. Nothing was run or measured for this document. Every number marked "expected" is a target for section 10. This design started from the "tap-first" draft for #6. Section 12 lists what review of that draft changed.
 
@@ -624,10 +624,13 @@ Results go to `results/ab-egress-<date>/`, with each script next to its data.
   - B matches A within noise.
   - C's `egress` phase has a p99 under 1 ms.
   - The 95% bootstrap interval of C minus B at p50 either contains 0 or stays under 2 ms.
+- **Measured** (W6, x86_64 nested KVM in CI, `results/ab-egress-2026-12-01/`): fails on one condition. `warm-best` passes all three: B − A = +0.013 ms [−0.093, +0.092], an `egress` p99 of 0.058 ms, and C − B = +0.432 ms [+0.367, +0.546]. `restore-uffd-ws` passes two (B − A = −0.118 ms [−0.980, +0.544], an `egress` p99 of 0.170 ms), but C − B = +1.155 ms [+0.397, +2.159] goes over 2 ms.
 
 ### 10.2 First use
 
 Measure the time from Create to the first model call through the relay, with a stand-in that answers at once. Also read the Ready waits from `/v1/stats`. Expected: no wait in over 99% of sessions, and no wait over 5 ms.
+
+**Measured** (W6, `results/ab-egress-2026-12-01/`): 0 ready waits in 100 sessions. The time to the first answer was not measured: only 8 of the 100 first calls got an answer, most likely because the bench's busybox `nc` half-closed after the request.
 
 ### 10.3 Tunnel throughput and its CPU cost
 
@@ -637,22 +640,31 @@ Measure the time from Create to the first model call through the relay, with a s
   - the gateway alone: the same stand-in, fetched through a session socket from the host.
 - CPU seconds per GiB for warmpoold, the gateway and Firecracker, from `/proc/<pid>/stat`.
 - Expected: the relay adds under 10% to the time of the tap plus the gateway. Nested numbers are upper bounds.
+- **Measured** (W6, `results/ab-egress-2026-12-01/`): 722, 1,010 and 970 MB/s through the relay and the gateway with 1, 4 and 8 sessions, against 1,102, 2,339 and 2,355 MB/s from the host straight to the gateway. The relay used 0.42-0.46 CPU s per GiB, and Firecracker 1.8-2.7. The tap-plus-relay baseline measured the guest's `nc` (88-253 MB/s), so the 10% comparison has no valid baseline yet.
 
 ### 10.4 Small-request overhead
 
 Send 1,000 model calls with a tiny body. Compare the guest's round trip through the relay with the same call sent from the host straight to the session socket. Expected: 0.1-0.3 ms added under nesting. The gateway itself adds about 0.1 ms per small request (agent-gateway STATUS.md:26-27).
 
+**Measured** (W6, `results/ab-egress-2026-12-01/`): +0.853 ms at p50 [+0.826, +0.881], with 2.090 ms from the guest and 1.238 ms from the host.
+
 ### 10.5 Memory
 
 The RSS of warmpoold and of the gateway with 0, 100 and 500 idle tunnels.
+
+**Measured** (W6, `results/ab-egress-2026-12-01/`): warmpoold 724,364 KiB with no tunnel (most likely its uffd handlers' template mappings), +31.8 MiB with 100 tunnels and +86.9 MiB with 500; the gateway 16,216 KiB, +2.5 MiB and +20.5 MiB.
 
 ### 10.6 Snapshot with a tunnel open
 
 How long the tunnel stalls, compared with how long the VM was paused.
 
+**Measured** (W6, `results/ab-egress-2026-12-01/`): over 5 snapshots, the tunnel stalled 1,006-2,577 ms for pauses of 1,005-2,574 ms as the guest saw them, and the stream went on after each.
+
 ### 10.7 ARP, before and after W1
 
 The first ping in 20 clones of a template saved right after a ping, on the old code and on W1.
+
+**Measured** (W6, `results/ab-egress-2026-12-01/`): on the old code, 0 of 20 clones got an answer to the first ping, and each got one after 30.1-30.2 s. On W1, 20 of 20 got one at once.
 
 ## 11. Rollout
 
