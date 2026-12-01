@@ -566,7 +566,20 @@ func (mc *Machine) Snapshot(ctx context.Context, name, source string) (*Template
 	if err := writeJSON(filepath.Join(tmp, "meta.json"), t); err != nil {
 		return nil, err
 	}
+	// Publish only what is on disk: a crash after the rename must not leave
+	// a template whose files are empty (#53).
+	for _, f := range []string{"rootfs.ext4", "vmstate", "mem"} {
+		if err := syncFile(filepath.Join(tmp, f)); err != nil {
+			return nil, err
+		}
+	}
+	if err := syncDir(tmp); err != nil {
+		return nil, err
+	}
 	if err := os.Rename(tmp, final); err != nil {
+		return nil, err
+	}
+	if err := syncDir(m.cfg.templatesDir()); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -636,16 +649,64 @@ func (m *Manager) DeleteTemplate(name string) error {
 	return os.RemoveAll(dir)
 }
 
+// writeJSON replaces path atomically and durably: the data is synced
+// before the rename and the directory after it. Without the syncs, XFS can
+// leave the renamed file empty after a crash (#53).
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, werr := f.Write(b)
+	serr := f.Sync()
+	cerr := f.Close()
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncFile flushes a file's data and metadata to disk.
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	serr := f.Sync()
+	return errors.Join(serr, f.Close())
+}
+
+// syncDir flushes a directory, so the entries created or renamed in it
+// survive a crash.
+func syncDir(dir string) error {
+	return syncFile(dir)
+}
+
+// QuarantineTemplate moves a template that exists but does not load (an
+// empty meta.json after a crash, #53) aside as .broken-<name>-<time>, so
+// it can be built again. It reports whether it moved one.
+func (m *Manager) QuarantineTemplate(name string) (bool, error) {
+	dir := m.cfg.TemplateDir(name)
+	if _, err := os.Stat(dir); err != nil {
+		return false, nil // nothing there
+	}
+	if _, err := m.LoadTemplate(name); err == nil {
+		return false, nil // it loads
+	}
+	aside := filepath.Join(m.cfg.templatesDir(), fmt.Sprintf(".broken-%s-%d", name, time.Now().Unix()))
+	if err := os.Rename(dir, aside); err != nil {
+		return false, err
+	}
+	return true, syncDir(m.cfg.templatesDir())
 }
 
 // Destroy kills the microVM and removes its jail, netns and cgroup. A jail
