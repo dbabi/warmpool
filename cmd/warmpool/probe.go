@@ -19,6 +19,13 @@ package main
 //	hold:DIR                           a tunnel to registry.test, kept open (its line goes to DIR/out); once
 //	                                   DIR/go exists, it is used again, then api and the registry probe
 //	                                   run with this process's env (the three lines go to DIR/after)
+//
+// and, for the measurements of the design's section 10 (warmpool egress-bench):
+//
+//	download:URL                       CONNECT, TLS, then GET URL, counting its body's bytes
+//	calls:N:INTERVAL                   N model calls, one at a time and at most one per INTERVAL
+//	tunnels:K:DIR                      K tunnels to registry.test, kept open (a line to DIR/out) until DIR/go exists
+//	stall:DURATION                     read registry.test's slow stream for DURATION beside a 1 ms ticker
 
 import (
 	"bufio"
@@ -67,9 +74,13 @@ type probeResult struct {
 	Body    string         `json:"body,omitempty"`    // the start of the answer's body
 	Err     string         `json:"err,omitempty"`     // "reset" for a RST
 	Ms      int64          `json:"ms"`
-	Conn    int            `json:"conn,omitempty"`   // trickle: the call's number
-	Sent    int            `json:"sent,omitempty"`   // trickle: body bytes sent
-	Counts  map[string]int `json:"counts,omitempty"` // flood: answers by kind
+	Conn    int            `json:"conn,omitempty"`    // trickle: the call's number
+	Sent    int            `json:"sent,omitempty"`    // trickle: body bytes sent
+	Counts  map[string]int `json:"counts,omitempty"`  // flood, calls, tunnels: answers by kind
+	Bytes   int64          `json:"bytes,omitempty"`   // download, stall: body bytes read
+	Lat     []int64        `json:"lat_us,omitempty"`  // calls: each 200's time, in µs
+	Gap     float64        `json:"gap_ms,omitempty"`  // stall: the longest wait for the stream's next bytes
+	Tick    float64        `json:"tick_ms,omitempty"` // stall: the longest gap of the 1 ms ticker
 }
 
 func egressProbe(args []string) error { return probeMain(args, os.Getenv, os.Stdout) }
@@ -124,7 +135,7 @@ func line(r probeResult) []byte {
 
 // prober holds what every probe uses, from the guest's env.
 type prober struct {
-	proxy    string   // HTTPS_PROXY's host:port
+	proxy    string   // HTTPS_PROXY's host:port, or unix:PATH
 	proxyKey string   // its password
 	api      *url.URL // ANTHROPIC_BASE_URL
 	apiKey   string
@@ -185,6 +196,27 @@ func (p *prober) run(arg string) []probeResult {
 			return []probeResult{{Probe: "hold", Err: err.Error()}}
 		}
 		return nil
+	case strings.HasPrefix(arg, "download:"):
+		return []probeResult{p.download(arg[len("download:"):])}
+	case strings.HasPrefix(arg, "calls:"):
+		n, ds, _ := strings.Cut(arg[len("calls:"):], ":")
+		k, err1 := strconv.Atoi(n)
+		d, err2 := time.ParseDuration(ds)
+		if err1 == nil && err2 == nil && k > 0 {
+			return []probeResult{p.calls(arg, k, d)}
+		}
+	case strings.HasPrefix(arg, "tunnels:"):
+		n, dir, _ := strings.Cut(arg[len("tunnels:"):], ":")
+		if k, err := strconv.Atoi(n); err == nil && k > 0 && dir != "" {
+			if err := p.tunnels(k, dir); err != nil {
+				return []probeResult{{Probe: "tunnels", Err: err.Error()}}
+			}
+			return nil
+		}
+	case strings.HasPrefix(arg, "stall:"):
+		if d, err := time.ParseDuration(arg[len("stall:"):]); err == nil {
+			return []probeResult{p.stall(arg, d)}
+		}
 	}
 	return []probeResult{{Probe: arg, Err: "unknown probe"}}
 }
@@ -208,21 +240,37 @@ func (p *prober) tunnel(raw string) probeResult {
 func (p *prober) dialTLS(raw string) (_ *tls.Conn, r probeResult) {
 	r.Probe = raw
 	defer stamp(&r, time.Now())
+	tc, u := p.openTLS(&r, raw)
+	if tc == nil {
+		return nil, r
+	}
+	var err error
+	if r.Status, r.Body, err = get(tc, u.Hostname(), u.Path); err != nil {
+		r.Err = err.Error()
+		tc.Close()
+		return nil, r
+	}
+	return tc, r
+}
+
+// openTLS is the CONNECT and the TLS handshake of a tunnel probe. It
+// returns the TLS connection, open, and the URL, once both worked.
+func (p *prober) openTLS(r *probeResult, raw string) (*tls.Conn, *url.URL) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		r.Err = "bad URL"
-		return nil, r
+		return nil, nil
 	}
 	host := u.Hostname()
 	sni := cmp.Or(u.Query().Get("sni"), host)
-	c, br, err := p.connect(&r, net.JoinHostPort(host, cmp.Or(u.Port(), "443")))
+	c, br, err := p.connect(r, net.JoinHostPort(host, cmp.Or(u.Port(), "443")))
 	if err != nil {
 		r.Err = err.Error()
-		return nil, r
+		return nil, nil
 	}
 	if r.Connect != http.StatusOK {
 		c.Close()
-		return nil, r
+		return nil, nil
 	}
 	rec := &recorder{Conn: c, r: br}
 	tc := tls.Client(rec, &tls.Config{ServerName: sni, RootCAs: p.roots})
@@ -234,15 +282,10 @@ func (p *prober) dialTLS(raw string) (_ *tls.Conn, r probeResult) {
 		if resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(rec.got)), nil); err == nil {
 			r.Inband, r.Denial = resp.StatusCode, denial(resp.Header)
 		}
-		return nil, r
+		return nil, nil
 	}
 	r.TLS = "ok"
-	if r.Status, r.Body, err = get(tc, host, u.Path); err != nil {
-		r.Err = err.Error()
-		tc.Close()
-		return nil, r
-	}
-	return tc, r
+	return tc, u
 }
 
 // connect sends a CONNECT for target to the proxy, with the key as the
@@ -255,7 +298,11 @@ func (p *prober) connect(r *probeResult, target string) (net.Conn, *bufio.Reader
 	// No keepalive: in a clone of this VM, nothing may touch the connection
 	// before the probe does (hold).
 	d := net.Dialer{Timeout: p.timeout, KeepAlive: -1}
-	c, err := d.Dial("tcp", p.proxy)
+	network, addr := "tcp", p.proxy
+	if path, ok := strings.CutPrefix(p.proxy, "unix:"); ok { // a session's proxy.sock, from the host (egress-bench)
+		network, addr = "unix", path
+	}
+	c, err := d.Dial(network, addr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -522,6 +569,159 @@ func (p *prober) hold(dir string) error {
 	}
 	stamp(&again, start)
 	return writeLines(filepath.Join(dir, "after"), again, p.call(), p.tunnel(registryURL))
+}
+
+// download GETs raw through a tunnel and counts its body's bytes, which it
+// throws away as they come (10.3). A deadline that runs out (-timeout)
+// ends it early: the bytes so far still count.
+func (p *prober) download(raw string) (r probeResult) {
+	r.Probe = "download"
+	defer stamp(&r, time.Now())
+	tc, u := p.openTLS(&r, raw)
+	if tc == nil {
+		return r
+	}
+	defer tc.Close()
+	req, err := http.NewRequest(http.MethodGet, "https://"+u.Host+u.RequestURI(), nil)
+	if err == nil {
+		err = req.Write(tc)
+	}
+	var resp *http.Response
+	if err == nil {
+		resp, err = http.ReadResponse(bufio.NewReaderSize(tc, 64<<10), req)
+	}
+	if err != nil {
+		r.Err = err.Error()
+		return r
+	}
+	defer resp.Body.Close()
+	r.Status = resp.StatusCode
+	if r.Bytes, err = io.Copy(io.Discard, resp.Body); err != nil {
+		r.Err = err.Error()
+	}
+	return r
+}
+
+// calls makes n model calls, one at a time and at most one per every, and
+// keeps each 200's time in µs (10.4). The pace keeps the relay's limit of
+// new connections (32 a second) out of the times.
+func (p *prober) calls(arg string, n int, every time.Duration) (r probeResult) {
+	r.Probe = arg
+	defer stamp(&r, time.Now())
+	r.Counts = map[string]int{}
+	for range n {
+		start := time.Now()
+		c := p.call()
+		if c.Status == http.StatusOK {
+			r.Lat = append(r.Lat, time.Since(start).Microseconds())
+		}
+		r.Counts[strconv.Itoa(c.Status)]++
+		if c.Err != "" {
+			r.Err = c.Err
+		}
+		time.Sleep(every - time.Since(start))
+	}
+	return r
+}
+
+// tunnels opens k tunnels to the registry stand-in and keeps them idle
+// (10.5). Its line goes to DIR/out once it tried all k. Once DIR/go exists,
+// it closes them and returns.
+func (p *prober) tunnels(k int, dir string) error {
+	r := probeResult{Probe: "tunnels", Counts: map[string]int{}}
+	start := time.Now()
+	var open []*tls.Conn
+	defer func() {
+		for _, c := range open {
+			c.Close()
+		}
+	}()
+	for range k {
+		tc, t := p.dialTLS(registryURL)
+		if tc == nil {
+			r.Counts["failed"]++
+			r.Err = t.Err
+			continue
+		}
+		tc.SetDeadline(time.Time{})
+		open = append(open, tc)
+	}
+	r.Counts["open"] = len(open)
+	stamp(&r, start)
+	if err := writeLines(filepath.Join(dir, "out"), r); err != nil {
+		return err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go")); err == nil {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// stall reads the registry stand-in's slow stream for d, while a ticker
+// wakes every millisecond, and keeps the longest gap of each (10.6). Across
+// a snapshot, the ticker's gap is the pause as the guest saw it, and the
+// stream's gap is how long the tunnel stalled.
+func (p *prober) stall(arg string, d time.Duration) (r probeResult) {
+	r.Probe = arg
+	defer stamp(&r, time.Now())
+	tc, _ := p.openTLS(&r, registryStream)
+	if tc == nil {
+		return r
+	}
+	defer tc.Close()
+	tc.SetDeadline(time.Now().Add(d + 30*time.Second))
+	req, err := http.NewRequest(http.MethodGet, registryStream, nil)
+	if err == nil {
+		err = req.Write(tc)
+	}
+	var resp *http.Response
+	if err == nil {
+		resp, err = http.ReadResponse(bufio.NewReader(tc), req)
+	}
+	if err != nil {
+		r.Err = err.Error()
+		return r
+	}
+	// No resp.Body.Close: it would read the stream to its end. Closing tc ends it.
+	r.Status = resp.StatusCode
+	stop := make(chan struct{})
+	var tick time.Duration
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		last := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			now := time.Now()
+			tick = max(tick, now.Sub(last))
+			last = now
+		}
+	})
+	var gap time.Duration
+	buf := make([]byte, 32<<10)
+	end := time.Now().Add(d)
+	for last := time.Now(); time.Now().Before(end); {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			now := time.Now()
+			gap = max(gap, now.Sub(last))
+			last = now
+			r.Bytes += int64(n)
+		}
+		if err != nil {
+			r.Err = err.Error()
+			break
+		}
+	}
+	close(stop)
+	wg.Wait()
+	r.Gap, r.Tick = float64(gap.Microseconds())/1000, float64(tick.Microseconds())/1000
+	return r
 }
 
 // writeLines writes rs to path whole: a reader sees all of them or none.

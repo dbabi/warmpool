@@ -20,17 +20,19 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	registryHost = "registry.test"
-	registryAddr = "127.0.0.1:18153"
-	vendorAddr   = "127.0.0.1:18154"
-	registryURL  = "https://registry.test:18153/token" // as a guest's probe asks for it
-	vendorText   = "standin-ok"                        // in every answer of the vendor stand-in
+	registryHost   = "registry.test"
+	registryAddr   = "127.0.0.1:18153"
+	vendorAddr     = "127.0.0.1:18154"
+	registryURL    = "https://registry.test:18153/token"  // as a guest's probe asks for it
+	registryStream = "https://registry.test:18153/stream" // the slow stream, for stall
+	vendorText     = "standin-ok"                         // in every answer of the vendor stand-in
 )
 
 // keyRe matches a key in the shape of an Anthropic key: a session's key or
@@ -83,8 +85,40 @@ func startRegistry(addr string) (*registry, error) {
 		return nil, err
 	}
 	r := &registry{CA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), Token: token(), ln: ln}
+	fill := make([]byte, 64<<10) // bodies of /bytes and /stream: random, so nothing on the way compresses them
+	rand.Read(fill)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /token", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, r.Token) })
+	// n bytes, for throughput (10.3).
+	mux.HandleFunc("GET /bytes", func(w http.ResponseWriter, q *http.Request) {
+		n, err := strconv.ParseInt(q.URL.Query().Get("n"), 10, 64)
+		if err != nil || n < 0 || n > 64<<30 {
+			http.Error(w, "want n, 0 to 64 GiB", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+		for n > 0 {
+			k, err := w.Write(fill[:min(n, int64(len(fill)))])
+			if err != nil {
+				return
+			}
+			n -= int64(k)
+		}
+	})
+	// 16 KiB every 10 ms for at most 5 minutes, for a tunnel across a snapshot (10.6).
+	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, q *http.Request) {
+		rc := http.NewResponseController(w)
+		for end := time.Now().Add(5 * time.Minute); time.Now().Before(end); {
+			if _, err := w.Write(fill[:16<<10]); err != nil || rc.Flush() != nil {
+				return
+			}
+			select {
+			case <-q.Context().Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
 	// No idle timeout: a probe's tunnel stays open until its VM is destroyed.
 	// Handshakes the proxy cut short (sni_mismatch) are not logged.
 	r.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}

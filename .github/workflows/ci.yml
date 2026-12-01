@@ -117,7 +117,7 @@ jobs:
           sudo install -d /srv/warmpool/tmp
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" GOFLAGS=-buildvcs=false \
             WARMPOOL_INTEGRATION=1 WARMPOOL_RNG=1 TMPDIR=/srv/warmpool/tmp \
-            go test -race -count=1 -v -skip '^TestDebugTimings$' ./internal/vm/ 2>&1 | tee kvm.log
+            go test -race -count=1 -v -skip '^(TestDebugTimings|TestEgressThroughput)$' ./internal/vm/ 2>&1 | tee kvm.log
           if grep -q -- '--- SKIP' kvm.log; then echo "a KVM test skipped"; exit 1; fi
           for t in TestBootSnapshotRestore TestPrewarmKeepRunning TestCloneRNGWithoutInit TestCloneFromJail TestCloneReachesHostAfterSnapshot \
             TestEgressRelayFromGuest TestEgressClosedBeforeClaim TestEgressTeardown TestEgressSnapshot; do

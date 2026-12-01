@@ -1,0 +1,19 @@
+== warm-best
+                                     ready_to_first_exec                         create                        destroy              phase_egress-bind                   phase_egress
+arm     n sources                 p50       p90       p99        p50       p90       p99        p50       p90       p99        p50       p90       p99        p50       p90       p99  (ms)
+A     100 warm:100              2.687     2.875     3.123      1.040     1.140     1.389     19.427    23.661    28.297                              -                              -
+B     100 warm:100              2.700     2.910     3.104      1.051     1.152     1.319     19.477    22.446    28.027                              -                              -
+C     100 warm:100              3.134     3.529     3.970      1.094     1.212     1.408     19.050    23.853    26.459      0.047     0.062     0.087      0.031     0.043     0.058
+PASS B matches A within noise: B - A = +0.013 ms [-0.093, +0.092] holds 0
+PASS C's egress phase p99 0.058 ms < 1 ms
+PASS C - B = +0.432 ms [+0.367, +0.546] holds 0 or stays under 2 ms
+== restore-uffd-ws
+                                     ready_to_first_exec                         create                        destroy              phase_egress-bind                   phase_egress
+arm     n sources                 p50       p90       p99        p50       p90       p99        p50       p90       p99        p50       p90       p99        p50       p90       p99  (ms)
+A     100 restore:100          37.124    40.163    43.444     30.089    33.138    36.665     17.868    21.361    28.122                              -                              -
+B     100 restore:100          37.003    41.202    43.718     29.967    33.988    36.794     17.163    22.215    24.533                              -                              -
+C     100 restore:100          38.076    43.089    46.626     30.750    35.912    38.857     17.509    22.246    24.423      0.038     0.051     0.069      0.027     0.039     0.170
+PASS B matches A within noise: B - A = -0.118 ms [-0.980, +0.544] holds 0
+PASS C's egress phase p99 0.170 ms < 1 ms
+FAIL C - B = +1.155 ms [+0.397, +2.159] holds 0 or stays under 2 ms
+overall: pass=false

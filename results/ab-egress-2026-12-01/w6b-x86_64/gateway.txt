@@ -1,0 +1,2 @@
+config ok: 0 listeners, 0 proxy listeners, 2 proxy entries, an admin socket
+agent-gateway 751eca8 serves /run/warmpool-gw/admin.sock (pid 2923; cgroup warmpool-gw: 1 CPU, memory.max 640 MiB)

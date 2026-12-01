@@ -24,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: warmpool bench|burst|isolation|summarize|memprobe [flags]")
+		fmt.Fprintln(os.Stderr, "usage: warmpool bench|burst|isolation|egress-bench|summarize|memprobe [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -39,8 +39,10 @@ func main() {
 		err = memprobe(os.Args[2:])
 	case "burst":
 		err = burst(os.Args[2:])
-	case "egress-probe": // hidden: the guest side of isolation -egress
+	case "egress-probe": // hidden: the guest side of isolation -egress and egress-bench
 		err = egressProbe(os.Args[2:])
+	case "egress-bench":
+		err = egressBench(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

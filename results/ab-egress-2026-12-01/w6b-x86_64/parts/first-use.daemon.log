@@ -1,0 +1,7 @@
+2026/12/01 07:31:42.133961 building template "base" from a cold boot
+2026/12/01 07:31:44.395221 template base ready (256 MiB, phases [{Name:jail Dur:1.686874ms} {Name:netns Dur:5.496742ms} {Name:egress-bind Dur:115.983µs} {Name:spawn Dur:11.594837ms} {Name:configure+start Dur:14.363818ms} {Name:agent Dur:693.234679ms}])
+2026/12/01 07:31:50.554694 template base: recorded working set of 2137 faults (&{Faults:2140 Copied:2068 Zero:72 Prefetched:0 Exists:0 HandshakeDur:12.212845ms})
+2026/12/01 07:31:50.607619 egress through the gateway in /run/warmpool-gw (user warmpool-gw)
+2026/12/01 07:31:50.607707 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/12/01 07:31:50.608333 egress: gateway 751eca8 connected; warning: it has 3 unsafe_test_hosts, which skip its address checks
+2026/12/01 07:32:46.726455 shutting down: destroying sessions and pool

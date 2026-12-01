@@ -184,9 +184,10 @@ type Stats struct {
 	Egress   *EgressStats         `json:"egress"` // with -egress-gateway only
 }
 
-// EgressStats is the egress block of GET /v1/stats: here, the gateway.
+// EgressStats is the egress block of GET /v1/stats.
 type EgressStats struct {
 	Gateway egress.Status `json:"gateway"`
+	Relay   egress.Stats  `json:"relay"`
 }
 
 // VMStats is the daemon's VM budget in GET /v1/stats.

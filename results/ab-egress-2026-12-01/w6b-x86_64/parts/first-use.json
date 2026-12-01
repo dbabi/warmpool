@@ -1,0 +1,743 @@
+{
+  "part": "first-use",
+  "samples": [
+    {
+      "source": "warm",
+      "create_ms": 1.539,
+      "call_ms": 12.25,
+      "total_ms": 13.789,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.244,
+      "call_ms": 12.021,
+      "total_ms": 13.265,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.236,
+      "call_ms": 11.616,
+      "total_ms": 12.852,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.106,
+      "call_ms": 11.646,
+      "total_ms": 12.753,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.191,
+      "call_ms": 12.281,
+      "total_ms": 13.472,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.255,
+      "call_ms": 11.623,
+      "total_ms": 12.879,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.172,
+      "call_ms": 12.1,
+      "total_ms": 13.272,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.235,
+      "call_ms": 12.477,
+      "total_ms": 13.713,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.151,
+      "call_ms": 12.47,
+      "total_ms": 13.621,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.231,
+      "call_ms": 12.434,
+      "total_ms": 13.665,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.136,
+      "call_ms": 12.342,
+      "total_ms": 13.479,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.185,
+      "call_ms": 12.335,
+      "total_ms": 13.52,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.138,
+      "call_ms": 11.835,
+      "total_ms": 12.973,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.267,
+      "call_ms": 12.002,
+      "total_ms": 13.27,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.24,
+      "call_ms": 11.459,
+      "total_ms": 12.699,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.234,
+      "call_ms": 12.824,
+      "total_ms": 14.059,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.251,
+      "call_ms": 12.386,
+      "total_ms": 13.638,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.275,
+      "call_ms": 11.872,
+      "total_ms": 13.147,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.259,
+      "call_ms": 12.62,
+      "total_ms": 13.879,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.201,
+      "call_ms": 11.456,
+      "total_ms": 12.657,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.221,
+      "call_ms": 12.288,
+      "total_ms": 13.509,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.187,
+      "call_ms": 11.822,
+      "total_ms": 13.01,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.162,
+      "call_ms": 12.957,
+      "total_ms": 14.119,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.241,
+      "call_ms": 12.769,
+      "total_ms": 14.011,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.221,
+      "call_ms": 11.856,
+      "total_ms": 13.077,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.166,
+      "call_ms": 11.704,
+      "total_ms": 12.871,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.14,
+      "call_ms": 11.919,
+      "total_ms": 13.06,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.281,
+      "call_ms": 12.625,
+      "total_ms": 13.906,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.198,
+      "call_ms": 12.55,
+      "total_ms": 13.748,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.201,
+      "call_ms": 12.03,
+      "total_ms": 13.232,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.214,
+      "call_ms": 12.723,
+      "total_ms": 13.938,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.172,
+      "call_ms": 12.674,
+      "total_ms": 13.847,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.192,
+      "call_ms": 12.781,
+      "total_ms": 13.974,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.542,
+      "call_ms": 12.149,
+      "total_ms": 13.692,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.213,
+      "call_ms": 11.885,
+      "total_ms": 13.099,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.221,
+      "call_ms": 12.412,
+      "total_ms": 13.633,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.196,
+      "call_ms": 12.609,
+      "total_ms": 13.805,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.174,
+      "call_ms": 12.177,
+      "total_ms": 13.352,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.132,
+      "call_ms": 12.625,
+      "total_ms": 13.757,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.222,
+      "call_ms": 12.252,
+      "total_ms": 13.475,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.191,
+      "call_ms": 12.751,
+      "total_ms": 13.942,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.499,
+      "call_ms": 42.193,
+      "total_ms": 43.693,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.414,
+      "call_ms": 23.109,
+      "total_ms": 24.524,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 11.382,
+      "call_ms": 44.177,
+      "total_ms": 55.559,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.191,
+      "call_ms": 11.786,
+      "total_ms": 12.977,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.481,
+      "call_ms": 22.24,
+      "total_ms": 23.722,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.192,
+      "call_ms": 13.016,
+      "total_ms": 14.208,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.213,
+      "call_ms": 11.89,
+      "total_ms": 13.104,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.613,
+      "call_ms": 42.143,
+      "total_ms": 43.756,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.178,
+      "call_ms": 12.224,
+      "total_ms": 13.403,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.293,
+      "call_ms": 27.106,
+      "total_ms": 28.399,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 12.306,
+      "call_ms": 31.234,
+      "total_ms": 43.541,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 11.923,
+      "call_ms": 47.134,
+      "total_ms": 59.057,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.25,
+      "call_ms": 12.429,
+      "total_ms": 13.679,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.821,
+      "call_ms": 24.712,
+      "total_ms": 26.534,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.517,
+      "call_ms": 20.348,
+      "total_ms": 21.866,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.434,
+      "call_ms": 24.244,
+      "total_ms": 25.679,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.248,
+      "call_ms": 11.797,
+      "total_ms": 13.046,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 2.247,
+      "call_ms": 40.101,
+      "total_ms": 42.348,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.239,
+      "call_ms": 11.933,
+      "total_ms": 13.173,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 2.282,
+      "call_ms": 35.371,
+      "total_ms": 37.653,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 11.699,
+      "call_ms": 47.495,
+      "total_ms": 59.194,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.134,
+      "call_ms": 12.155,
+      "total_ms": 13.29,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 14.68,
+      "call_ms": 40.869,
+      "total_ms": 55.55,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.223,
+      "call_ms": 12.472,
+      "total_ms": 13.696,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.435,
+      "call_ms": 29.889,
+      "total_ms": 31.324,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 10.895,
+      "call_ms": 39.294,
+      "total_ms": 50.189,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.527,
+      "call_ms": 34.729,
+      "total_ms": 36.257,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.817,
+      "call_ms": 18.139,
+      "total_ms": 19.956,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 11.356,
+      "call_ms": 14.58,
+      "total_ms": 25.937,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.481,
+      "call_ms": 25.746,
+      "total_ms": 27.227,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.362,
+      "call_ms": 14.737,
+      "total_ms": 16.1,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.288,
+      "call_ms": 12.693,
+      "total_ms": 13.981,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 10.723,
+      "call_ms": 42.268,
+      "total_ms": 52.992,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.215,
+      "call_ms": 12.321,
+      "total_ms": 13.537,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.605,
+      "call_ms": 15.172,
+      "total_ms": 16.778,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 13.559,
+      "call_ms": 50.944,
+      "total_ms": 64.504,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.279,
+      "call_ms": 30.508,
+      "total_ms": 31.787,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 12.041,
+      "call_ms": 30.503,
+      "total_ms": 42.545,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.302,
+      "call_ms": 40.293,
+      "total_ms": 41.595,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 13.434,
+      "call_ms": 54.985,
+      "total_ms": 68.42,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.199,
+      "call_ms": 12.168,
+      "total_ms": 13.368,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.263,
+      "call_ms": 17.891,
+      "total_ms": 19.154,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.128,
+      "call_ms": 12.093,
+      "total_ms": 13.221,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.226,
+      "call_ms": 12.448,
+      "total_ms": 13.674,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.227,
+      "call_ms": 12.194,
+      "total_ms": 13.422,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.328,
+      "call_ms": 29.663,
+      "total_ms": 30.992,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.186,
+      "call_ms": 12.776,
+      "total_ms": 13.963,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.152,
+      "call_ms": 13.17,
+      "total_ms": 14.323,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 11.679,
+      "call_ms": 16.906,
+      "total_ms": 28.585,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 10.479,
+      "call_ms": 42.793,
+      "total_ms": 53.273,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.553,
+      "call_ms": 47.058,
+      "total_ms": 48.611,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 3.131,
+      "call_ms": 29.307,
+      "total_ms": 32.438,
+      "ok": true
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.886,
+      "call_ms": 20.64,
+      "total_ms": 22.527,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 14.747,
+      "call_ms": 48.07,
+      "total_ms": 62.817,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 9.982,
+      "call_ms": 51.851,
+      "total_ms": 61.834,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 10.321,
+      "call_ms": 55.124,
+      "total_ms": 65.446,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.6,
+      "call_ms": 32.687,
+      "total_ms": 34.288,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.465,
+      "call_ms": 27.766,
+      "total_ms": 29.231,
+      "ok": false
+    },
+    {
+      "source": "warm",
+      "create_ms": 1.251,
+      "call_ms": 25.24,
+      "total_ms": 26.491,
+      "ok": true
+    }
+  ],
+  "summary": {
+    "call": {
+      "n": 100,
+      "min_ms": 11.456,
+      "p50_ms": 12.723,
+      "p90_ms": 42.268,
+      "p99_ms": 54.985,
+      "max_ms": 55.124,
+      "mean_ms": 21.104309989999994
+    },
+    "create": {
+      "n": 100,
+      "min_ms": 1.106,
+      "p50_ms": 1.251,
+      "p90_ms": 11.356,
+      "p99_ms": 14.68,
+      "max_ms": 14.747,
+      "mean_ms": 3.0361399999999996
+    },
+    "total": {
+      "n": 100,
+      "min_ms": 12.657,
+      "p50_ms": 13.942,
+      "p90_ms": 52.992,
+      "p99_ms": 65.446,
+      "max_ms": 68.42,
+      "mean_ms": 24.140969999999996
+    }
+  },
+  "ok": 8,
+  "warm": 100,
+  "ready_waits": 0,
+  "ready_wait_max_ms": 0,
+  "vendor": {
+    "requests": 21,
+    "upstream_key": 21,
+    "placeholder": 0
+  }
+}

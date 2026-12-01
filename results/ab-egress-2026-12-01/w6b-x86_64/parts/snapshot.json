@@ -1,0 +1,46 @@
+{
+  "part": "snapshot",
+  "rows": [
+    {
+      "snapshot": false,
+      "tick_gap_ms": 2.157,
+      "stream_gap_ms": 10.929,
+      "bytes": 19283968
+    },
+    {
+      "snapshot": true,
+      "snapshot_ms": 2576.535,
+      "tick_gap_ms": 2573.841,
+      "stream_gap_ms": 2577.499,
+      "bytes": 18169856
+    },
+    {
+      "snapshot": true,
+      "snapshot_ms": 1013.603,
+      "tick_gap_ms": 1011.361,
+      "stream_gap_ms": 1013.023,
+      "bytes": 19283968
+    },
+    {
+      "snapshot": true,
+      "snapshot_ms": 1007.888,
+      "tick_gap_ms": 1005.218,
+      "stream_gap_ms": 1007.303,
+      "bytes": 19267584
+    },
+    {
+      "snapshot": true,
+      "snapshot_ms": 1042.168,
+      "tick_gap_ms": 1039.489,
+      "stream_gap_ms": 1041.532,
+      "bytes": 19267584
+    },
+    {
+      "snapshot": true,
+      "snapshot_ms": 1008.615,
+      "tick_gap_ms": 1005.498,
+      "stream_gap_ms": 1006.478,
+      "bytes": 19267584
+    }
+  ]
+}

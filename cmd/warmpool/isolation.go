@@ -114,28 +114,7 @@ func isolation(args []string) error {
 	// each runs f for every session, -par at a time, and collects outputs.
 	// All sessions stay alive throughout; only the probes are throttled, so
 	// a contended host does not turn isolation checks into timeouts.
-	sem := make(chan struct{}, *par)
-	each := func(f func(i int, s *service.Session) (string, error)) ([]string, error) {
-		outs := make([]string, *n)
-		errs := make([]error, *n)
-		var wg sync.WaitGroup
-		for i, s := range sessions {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				outs[i], errs[i] = f(i, s)
-			}()
-		}
-		wg.Wait()
-		for i, err := range errs {
-			if err != nil {
-				return nil, fmt.Errorf("session %d (%s): %w", i, sessions[i].ID, err)
-			}
-		}
-		return outs, nil
-	}
+	each := eachOf(sessions, *par)
 
 	// 2. Plant a token in files, shared memory, a process and a listener.
 	_, err = each(func(i int, s *service.Session) (string, error) {
@@ -329,6 +308,30 @@ func createAll(ctx context.Context, c sessionAPI, n int) ([]*service.Session, er
 		}
 	}
 	return sessions, nil
+}
+
+// eachOf runs f for every session, par at a time, and collects outputs.
+func eachOf(sessions []*service.Session, par int) eachFunc {
+	sem := make(chan struct{}, par)
+	return func(f func(i int, s *service.Session) (string, error)) ([]string, error) {
+		outs := make([]string, len(sessions))
+		errs := make([]error, len(sessions))
+		var wg sync.WaitGroup
+		for i, s := range sessions {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				outs[i], errs[i] = f(i, s)
+			})
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				return nil, fmt.Errorf("session %d (%s): %w", i, sessions[i].ID, err)
+			}
+		}
+		return outs, nil
+	}
 }
 
 // checkCreds checks a /proc/<pid>/status: the real, effective, saved and

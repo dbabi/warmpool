@@ -9,6 +9,7 @@ package vm
 // WARMPOOL_INTEGRATION=1, as root.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -54,7 +55,7 @@ func egressManager(t *testing.T) *Manager {
 			Kernel:      "/srv/warmpool/images/vmlinux",
 			BaseRootfs:  "/srv/warmpool/images/rootfs.ext4",
 			StateDir:    "/srv/warmpool/test-state-egress",
-			MaxVMs:      4,
+			MaxVMs:      8, // TestEgressThroughput runs 8 guests at once
 			MemMiB:      128,
 			UIDBase:     31100, // integrationManager's are 31000-31007
 			CgroupName:  "warmpool-test",
@@ -426,4 +427,112 @@ func tcpOrphans(t testing.TB) int {
 	}
 	t.Fatal("no TCP orphan count in /proc/net/sockstat")
 	return 0
+}
+
+// The tap and the relay alone, the first baseline of docs/design/egress.md,
+// 10.3: each guest downloads WARMPOOL_EGRESS_BYTES (64 MiB by default) from
+// a fake gateway of Unix servers in this process, through the real relay
+// in this process, with 1, 4 and 8 guests at once. The sink stops after
+// WARMPOOL_EGRESS_LIMIT (60 s), and the rate counts what came. It is a
+// benchmark: CI's kvm job skips it, and results/ab-egress-2026-12-01/parts.sh
+// runs it.
+func TestEgressThroughput(t *testing.T) {
+	m := egressManager(t)
+	size, err := strconv.ParseInt(cmp.Or(os.Getenv("WARMPOOL_EGRESS_BYTES"), "67108864"), 10, 64)
+	if err != nil || size <= 0 {
+		t.Fatalf("WARMPOOL_EGRESS_BYTES: %v", err)
+	}
+	limit, err := time.ParseDuration(cmp.Or(os.Getenv("WARMPOOL_EGRESS_LIMIT"), "60s"))
+	if err != nil {
+		t.Fatalf("WARMPOOL_EGRESS_LIMIT: %v", err)
+	}
+	fill := make([]byte, 64<<10)
+	rand.Read(fill)
+	var end atomic.Int64 // when the sinks stop, in Unix ns
+	send := func(c net.Conn) {
+		for n := size; n > 0 && time.Now().UnixNano() < end.Load(); {
+			k, err := c.Write(fill[:min(n, int64(len(fill)))])
+			if err != nil {
+				return
+			}
+			n -= int64(k)
+		}
+	}
+	for _, k := range []int{1, 4, 8} {
+		end.Store(time.Now().Add(time.Hour).UnixNano()) // set for real once the guests are up
+		g := newFakeGateway(t)
+		mcs := make([]*Machine, k)
+		for i := range mcs {
+			mcs[i] = claimArmed(t, m, "egtest", g, send)
+		}
+		procs := []int{os.Getpid()}
+		for _, mc := range mcs {
+			procs = append(procs, mc.Pid())
+		}
+		cpu0 := cpuTicks(procs)
+		start := time.Now()
+		end.Store(start.Add(limit).UnixNano())
+		got := make([]string, k)
+		errs := make([]error, k)
+		var wg sync.WaitGroup
+		for i, mc := range mcs {
+			wg.Go(func() { got[i], errs[i] = guestSh(mc, "nc 172.16.0.1 18151 < /dev/null | wc -c", 10*time.Minute) })
+		}
+		wg.Wait()
+		secs := time.Since(start).Seconds()
+		cpu1 := cpuTicks(procs)
+		var total int64
+		for i := range mcs {
+			n, err := strconv.ParseInt(strings.TrimSpace(got[i]), 10, 64)
+			if errs[i] != nil || err != nil || n <= 0 || n > size {
+				t.Fatalf("%d guests, guest %d: %q, %v; want up to %d bytes", k, i, got[i], errs[i], size)
+			}
+			total += n
+		}
+		gib := float64(total) / (1 << 30)
+		relay, fc := float64(cpu1[0]-cpu0[0])/100/gib, 0.0
+		for i := 1; i < len(procs); i++ {
+			fc += float64(cpu1[i]-cpu0[i]) / 100 / gib
+		}
+		t.Logf("tap and relay, %d guests: %.1f MB/s (%d bytes of %d in %.2f s); CPU s per GiB: this process (the relay and the sink) %.2f, firecracker %.2f",
+			k, float64(total)/secs/1e6, total, int64(k)*size, secs, relay, fc)
+		for _, mc := range mcs {
+			if err := mc.Destroy(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// guestSh is sh for a goroutine: it returns the exec's error, with a longer limit.
+func guestSh(mc *Machine, cmd string, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	r, err := mc.Call(ctx, &agentproto.Request{Op: agentproto.OpExec, Argv: []string{"sh", "-c", cmd}, TimeoutMS: int(limit.Milliseconds())})
+	if err != nil {
+		return "", err
+	}
+	if r.ExitCode != 0 {
+		return string(r.Stdout), fmt.Errorf("exit %d: %s", r.ExitCode, r.Stderr)
+	}
+	return string(r.Stdout), nil
+}
+
+// cpuTicks is each pid's utime plus stime, in clock ticks (USER_HZ, 100).
+func cpuTicks(pids []int) []int64 {
+	out := make([]int64, len(pids))
+	for i, pid := range pids {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			continue
+		}
+		s := string(b)
+		f := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
+		if len(f) > 12 {
+			u, _ := strconv.ParseInt(f[11], 10, 64)
+			st, _ := strconv.ParseInt(f[12], 10, 64)
+			out[i] = u + st
+		}
+	}
+	return out
 }
