@@ -52,6 +52,7 @@ jobs:
           as_root() { sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" GOFLAGS=-buildvcs=false "$@"; }
           as_root env WARMPOOL_XFS_SIZE=8G scripts/setup-host.sh
           as_root scripts/build.sh
+          sudo chown -R "$USER" bin # build.sh ran as root
           mkdir -p bin/ab-egress-A bin/ab-egress-B
           cp bin/linux/warmpoold bin/ab-egress-B/
           git worktree add -q --detach /tmp/warmpool-a 8249d3d
