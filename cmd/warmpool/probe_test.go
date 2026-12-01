@@ -33,6 +33,7 @@ type fakeProxy struct {
 
 	mu      sync.Mutex
 	tunnels []*atomic.Bool // set: the tunnel's next bytes from the guest meet a RST
+	stall   atomic.Int64   // ns: the next bytes to the guest wait this long once, as across a snapshot
 }
 
 func newFakeProxy(t *testing.T, key, registry string) *fakeProxy {
@@ -97,7 +98,17 @@ func (f *fakeProxy) serve(c net.Conn) {
 		f.tunnels = append(f.tunnels, reset)
 		f.mu.Unlock()
 		io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
-		go func() { io.Copy(c, up); c.Close() }()
+		go func() {
+			defer c.Close()
+			buf := make([]byte, 32<<10)
+			for {
+				n, err := up.Read(buf)
+				time.Sleep(time.Duration(f.stall.Swap(0)))
+				if _, werr := c.Write(buf[:n]); werr != nil || err != nil {
+					return
+				}
+			}
+		}()
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := br.Read(buf)
@@ -337,6 +348,64 @@ func TestProbeHold(t *testing.T) {
 	after := read("after")
 	if len(after) != 3 || after[0].Err != "reset" || after[1].Status != 200 || after[2].Body != f.reg.Token {
 		t.Fatalf("after: %+v", after)
+	}
+}
+
+func TestProbeDownloadAndCalls(t *testing.T) {
+	f := newProbeFixture(t)
+	rs := f.run(t, f.env, "download:https://registry.test:18153/bytes?n=3000000", "calls:5:20ms", "download:https://registry.test:18153/bytes?n=x")
+	if r := rs[0]; r.Probe != "download" || r.Status != 200 || r.Bytes != 3000000 || r.Err != "" {
+		t.Errorf("download: %+v", r)
+	}
+	if r := rs[1]; r.Counts["200"] != 5 || len(r.Lat) != 5 || r.Ms < 80 || r.Err != "" {
+		t.Errorf("calls: %+v", r)
+	}
+	if r := rs[2]; r.Status != 400 || r.Bytes == 0 && r.Err != "" {
+		t.Errorf("a bad n: %+v", r)
+	}
+}
+
+func TestProbeTunnelsHeld(t *testing.T) {
+	f := newProbeFixture(t)
+	p, err := newProber(f.env, "", f.reg.CA, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	done := make(chan error, 1)
+	go func() { done <- p.tunnels(3, dir) }()
+	var out []probeResult
+	for start := time.Now(); out == nil && time.Since(start) < 5*time.Second; time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(filepath.Join(dir, "out")); err == nil {
+			out = parseLines(t, string(b))
+		}
+	}
+	if len(out) != 1 || out[0].Counts["open"] != 3 || out[0].Counts["failed"] != 0 {
+		t.Fatalf("out: %+v", out)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("returned before go: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProbeStall(t *testing.T) {
+	f := newProbeFixture(t)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		f.px.stall.Store(int64(500 * time.Millisecond)) // the tunnel stalls; the guest's ticker does not
+	}()
+	rs := f.run(t, f.env, "stall:1500ms")
+	r := rs[0]
+	if r.Status != 200 || r.Bytes < 32<<10 || r.Gap < 450 || r.Gap > 1200 || r.Tick > 400 || r.Tick < 1 {
+		t.Fatalf("%+v: want a gap of about 500 ms, and a ticker gap well below it", r)
 	}
 }
 
