@@ -29,7 +29,9 @@ through squash-merged pull requests.
   hosts and a minted CA; not run across real hosts.
 - **Egress (#6), first steps:** the design is decided (`docs/design/egress.md`); tap0 has
   the same MAC in every netns (W1); `internal/egress`, the relay data path, is built and
-  tested as root in scratch netns but not wired in (W2).
+  tested as root in scratch netns but not wired in (W2). Its Registrar, which keeps the
+  gateway's sessions in sync over the admin socket, and the session key and env are
+  unit-tested against a fake admin socket that speaks agent-gateway#15's wire format (W2b).
 - Memory per pooled VM is measured (#7, `results/memory-2026-11-30/`): uffd 8.7 MiB of
   private memory per VM, the File backend with a running pool 3.1 MiB at 1.7-1.9x the VMs
   per GiB for ~20 ms more at p50. KSM was measured and removed (DECISIONS.md).
@@ -78,7 +80,7 @@ through squash-merged pull requests.
 4. A long stress run, to confirm the crash is Mac-only.
 
 ## Next
-- Egress (#6), steps W2b-W6: they wait for agent-gateway's admin socket
+- Egress (#6), steps W3-W6: they wait for agent-gateway's admin socket
   (dbabi/agent-gateway#15) and per-session sockets (#82), audit rotation (#85) and the
   host's own addresses (#83). Today guests still have no egress.
 - The paused-pool bimodality (#9), once the Lima VM is stable enough for long runs.
