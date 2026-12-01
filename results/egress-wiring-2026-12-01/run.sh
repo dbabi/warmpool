@@ -16,5 +16,5 @@ build "$PWD" "$PWD/bin/ab-egress-B"
 cp bin/ab-egress-B/warmpoold bin/ab-egress-B/warmpool bin/linux/
 echo "A: $(git rev-parse --short "$a"), B: $(git rev-parse --short HEAD), built with $(go version | cut -d' ' -f3) for linux/arm64 (CGO_ENABLED=0 -trimpath)" > $out/binaries.txt
 scripts/isolation-run.sh $out/isolation-off 8
-scripts/vm.sh $out/ab.sh | tee -a $out/ab.txt
 scripts/vm.sh $out/flag-on.sh | tee $out/flag-on.txt
+scripts/vm.sh $out/ab.sh | tee -a $out/ab.txt # the heaviest last
