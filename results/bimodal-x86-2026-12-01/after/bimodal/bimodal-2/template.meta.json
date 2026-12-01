@@ -1,0 +1,8 @@
+{
+  "name": "bimodal-2",
+  "vcpus": 1,
+  "mem_mib": 256,
+  "created": "2026-12-01T04:30:24.12086357Z",
+  "source": "boot",
+  "working_set_pages": 2123
+}
