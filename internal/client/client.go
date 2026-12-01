@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dbabi/warmpool/internal/egress"
 	"github.com/dbabi/warmpool/internal/service"
 )
 
@@ -180,6 +181,12 @@ type Stats struct {
 	Pools    map[string]PoolStats `json:"pools"`
 	VMs      VMStats              `json:"vms"`
 	Sessions int                  `json:"sessions"`
+	Egress   *EgressStats         `json:"egress"` // with -egress-gateway only
+}
+
+// EgressStats is the egress block of GET /v1/stats: here, the gateway.
+type EgressStats struct {
+	Gateway egress.Status `json:"gateway"`
 }
 
 // VMStats is the daemon's VM budget in GET /v1/stats.

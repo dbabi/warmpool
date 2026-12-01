@@ -37,6 +37,11 @@ through squash-merged pull requests.
   `/v1/stats` has an `egress` block. It is off by default. KVM tests run real guests through
   the relay to a fake gateway (W4): 8 MiB each way intact, no listener before the claim,
   nothing left in a destroyed netns over 51 cycles, and a tunnel kept across a snapshot.
+  With egress on, `warmpool isolation -egress` passes every check against a real
+  agent-gateway at a pinned commit (W5, `results/isolation/2026-12-01-egress/`, on x86_64
+  nested KVM in CI). Each of 8 sessions reaches only its allowlisted host, with TLS end to
+  end. Another session's key gets 403 `wrong_session`, and so does a key taken from a saved
+  template. A flood stays bounded, and nothing is left behind at Destroy.
 - Memory per pooled VM is measured (#7, `results/memory-2026-11-30/`): uffd 8.7 MiB of
   private memory per VM, the File backend with a running pool 3.1 MiB at 1.7-1.9x the VMs
   per GiB for ~20 ms more at p50. KSM was measured and removed (DECISIONS.md).
@@ -86,9 +91,9 @@ through squash-merged pull requests.
 4. A long stress run, to confirm the crash is Mac-only.
 
 ## Next
-- Egress (#6), steps W4-W6: they wait for agent-gateway's admin socket
-  (dbabi/agent-gateway#15) and per-session sockets (#82), audit rotation (#85) and the
-  host's own addresses (#83). Today guests still have no egress.
+- Egress (#6), step W6: the A/B of the claim path with egress off and on, the other
+  measurements of the design's section 10, and the README's text on what a session can
+  reach. The Lima run of W5 waits for a VM that stays up (#10).
 - The paused-pool bimodality (#9): found and fixed on x86 nested KVM in CI. The latency
   follows the template, through the pages its working set missed. Measuring the fix on the
   Mac waits for a Lima VM that stays up under prewarm (#10).

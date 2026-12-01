@@ -1,0 +1,14 @@
+{
+  "admin_listen": "unix:/run/warmpool-gw/admin.sock",
+  "admin_uids": [0],
+  "session_dir": "/run/warmpool-gw/s",
+  "relay_uids": [0],
+  "audit_log": "/var/lib/warmpool-gw/audit.jsonl",
+  "audit_max_bytes": 67108864,
+  "audit_keep": 8,
+  "upstreams": {"anthropic": {"base_url": "http://api.test:18154", "key_file": "/etc/warmpool-gw/anthropic.key"}},
+  "proxy": {"allow": ["registry.test:18153", "wp-private.test:18153"]},
+  "caps": {"session_conns": 64},
+  "deny_prefixes": ["168.63.129.16/32"],
+  "unsafe_test_hosts": {"registry.test": ["127.0.0.1"], "other.test": ["127.0.0.1"], "api.test": ["127.0.0.1"]}
+}

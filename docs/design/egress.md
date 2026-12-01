@@ -301,7 +301,7 @@ warmpool imports none of agent-gateway's `internal/` packages. The gateway runs 
 ### 4.8 Isolation check and scripts
 
 - `warmpool isolation -egress` adds the checks of section 9.4. It starts two stand-ins itself: a TLS server for `registry.test` on 127.0.0.1:18153, and a fake vendor API on 127.0.0.1:18154.
-- A hidden subcommand, `warmpool egress-probe`, is the guest side of those checks. The check copies the CLI into each guest with a file PUT. The CLI is static (`CGO_ENABLED=0`, `scripts/build.sh:21`) and 8.5 MiB, under the 16 MiB PUT cap (`internal/api/api.go:44`).
+- A hidden subcommand, `warmpool egress-probe`, is the guest side of those checks. The check copies the CLI into each guest with a file PUT. The CLI is static (`CGO_ENABLED=0`, `scripts/build.sh:21`): 11.5 MiB on amd64 and 10.6 MiB on arm64 with the probe in it, under the 16 MiB PUT cap (`internal/api/api.go:44`).
 - `scripts/isolation-run.sh` already passes extra warmpoold flags (`:3-4`, `:11-13`). With `EGRESS=1` it also starts the test gateway with `scripts/gateway.sh`, and passes `-egress` to the check.
 - `scripts/setup-host.sh` creates the user, the dirs and the loop image. For the private-address check it also adds one `/etc/hosts` line in warmpool's own Lima VM: `10.255.255.1 wp-private.test`.
 
@@ -594,7 +594,7 @@ These run with `WARMPOOL_INTEGRATION=1`, in the Lima VM and in CI's `kvm` job. T
 6. **`egress-floods`.** For 5 s, session 0 sends `GET /x` as fast as it can, and opens CONNECTs to an unlisted host. The audit log grows by at most 64 KiB, and warmpoold's log by at most 4 KiB. A model call from session 1 during the flood returns 200 within 1 s.
 7. **`egress-body-slots`.**
    - Session 0 holds 2 trickle bodies, at 1 byte per second. Session 1's small model call returns 200 within 1 s.
-   - Then sessions 0-2 hold 2 bodies each. Within 3 s, session 3's call gets either a 200, or `503 overloaded_error` with `x-should-retry: true`. It never waits 60 s.
+   - Then sessions 0-2 hold 2 bodies each. Within 6 s, session 3's call gets either a 200, or `503 overloaded_error` with `x-should-retry: true`. agent-gateway waits 5 s for a body slot, so 3 s, as this said first, could never pass. It never waits 60 s.
 8. **`teardown-sockets`** runs after the existing `teardown` check, with tunnels open at Destroy.
    - The orphan count in `/proc/net/sockstat` is back to its pre-run value (±2 for unrelated traffic) within 5 s.
    - No thread or descriptor of any process refers to a destroyed session's namespace inode. The check reads those inodes before Destroy, as `hostChecks` does (`cmd/warmpool/isolation.go:325`).

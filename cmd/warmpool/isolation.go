@@ -35,7 +35,17 @@ type report struct {
 }
 
 func (r *report) add(name string, pass bool, format string, a ...any) {
-	r.Checks = append(r.Checks, check{name, pass, fmt.Sprintf(format, a...)})
+	r.Checks = append(r.Checks, check{name, pass, redact(fmt.Sprintf(format, a...))})
+}
+
+// amend adds to check name's evidence; it passes only if it did and pass holds.
+func (r *report) amend(name string, pass bool, format string, a ...any) {
+	for i := range r.Checks {
+		if c := &r.Checks[i]; c.Name == name {
+			c.Pass = c.Pass && pass
+			c.Evidence += "; " + redact(fmt.Sprintf(format, a...))
+		}
+	}
 }
 
 func token() string {
@@ -46,8 +56,10 @@ func token() string {
 
 // isolation starts N sessions at once and checks that none can see
 // another's files, processes or network, that clones of one snapshot do not
-// share RNG output, and that teardown leaves nothing behind. Host-side
-// checks read /proc, so run it as root on the warmpoold host.
+// share RNG output, what listens where, and that teardown leaves nothing
+// behind. With -egress it also checks brokered egress (docs/design/egress.md,
+// 9.4; isoegress.go). Host-side checks read /proc, so run it as root on the
+// warmpoold host.
 func isolation(args []string) error {
 	fs := flag.NewFlagSet("isolation", flag.ExitOnError)
 	addr := fs.String("addr", "/run/warmpool/warmpool.sock", "warmpoold socket")
@@ -56,11 +68,29 @@ func isolation(args []string) error {
 	hostIP := fs.String("host-ip", "", "an address of the warmpoold host outside the sessions' netns (probe target)")
 	stateDir := fs.String("state", "/srv/warmpool/state", "warmpoold state dir (for leak checks)")
 	par := fs.Int("par", 2, "sessions probed at once")
+	egressOn := fs.Bool("egress", false, "also check brokered egress, against warmpoold -egress-gateway and the gateway of scripts/gateway.sh; runs the stand-ins on 127.0.0.1:18153-18154")
+	gwDir := fs.String("gateway", "/run/warmpool-gw", "the gateway's dir (admin.sock, s/)")
+	auditLog := fs.String("audit-log", "/var/lib/warmpool-gw/audit.jsonl", "-egress: the gateway's audit log")
+	upKey := fs.String("upstream-key", "/etc/warmpool-gw/anthropic.key", "-egress: the fake key the gateway sends the vendor stand-in")
+	daemonLog := fs.String("daemon-log", "", "-egress: warmpoold's log, whose growth egress-floods bounds")
 	_ = fs.Parse(args)
 	c := client.New(*addr)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	limit := 5 * time.Minute
+	if *egressOn {
+		limit = 15 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	rep := &report{When: time.Now().UTC(), N: *n}
+	var eg *egressRun
+	if *egressOn {
+		var err error
+		eg, err = startEgress(egressOpts{addr: *addr, gateway: *gwDir, audit: *auditLog, upKey: *upKey, daemonLog: *daemonLog, state: *stateDir})
+		if err != nil {
+			return err
+		}
+		defer eg.close()
+	}
 
 	// 1. Start N sessions concurrently.
 	sessions, err := createAll(ctx, c, *n)
@@ -211,16 +241,30 @@ func isolation(args []string) error {
 	hostPass, hostEv := hostChecks(sessions, *stateDir)
 	rep.add("host-separation", hostPass, "%s", hostEv)
 
-	// 8. Teardown: destroy all and check jails, netns and cgroups return to
+	// 8. Listeners in the host netns, in each session's and each pool VM's.
+	lisPass, lisEv := listenersCheck(sessions, *addr, *gwDir, *egressOn)
+	rep.add("listeners", lisPass, "%s", lisEv)
+
+	// 9. Egress, then tunnels from every session, open at Destroy.
+	if eg != nil {
+		eg.run(ctx, c, sessions, each, rep)
+	}
+
+	// 10. Teardown: destroy all and check jails, netns and cgroups return to
 	// the pool's own count.
 	for _, s := range sessions {
 		if err := c.Destroy(ctx, s.ID); err != nil {
 			return fmt.Errorf("destroy %s: %w", s.ID, err)
 		}
 	}
+	destroyed := time.Now()
 	time.Sleep(200 * time.Millisecond)
 	leakPass, leakEv := leakCheck(c, sessions, *stateDir)
 	rep.add("teardown", leakPass, "%s", leakEv)
+	if eg != nil {
+		p, ev := eg.teardownSockets(destroyed)
+		rep.add("teardown-sockets", p, "%s", ev)
+	}
 
 	rep.Pass = true
 	for _, ch := range rep.Checks {
