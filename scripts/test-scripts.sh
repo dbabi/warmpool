@@ -158,6 +158,16 @@ check "isolation-run: -out is the physical path" has "-out $repo/results/iso " "
 check "isolation-run: default warmpoold flags" has "warmpoold -pool 4 -max-sessions 4 >" "$st/calls"
 run isolation-run.sh results/iso 2 -backend file -prewarm
 check "isolation-run: passes extra warmpoold flags through" has "warmpoold -pool 4 -max-sessions 4 -backend file -prewarm >" "$st/calls"
+check "isolation-run: no gateway without EGRESS=1" lacks "gateway.sh" "$st/calls"
+: > "$st/calls"
+EGRESS=1 run isolation-run.sh results/iso 2 -prewarm
+check "isolation-run EGRESS=1: runs" [ "$rc" = 0 ]
+check "isolation-run EGRESS=1: starts the test gateway, then warmpoold with -egress-gateway, extra flags last" \
+	awk '/scripts\/gateway.sh start/ { g = NR } /warmpoold -pool 4 -max-sessions 4 -egress-gateway \/run\/warmpool-gw -prewarm >/ { w = NR }
+		END { exit !(g && w && g < w) }' "$st/calls"
+check "isolation-run EGRESS=1: runs the egress checks" has "isolation -n 2 -egress -daemon-log /tmp/warmpool-daemon.log -host-ip" "$st/calls"
+check "isolation-run EGRESS=1: keeps the gateway's log, then stops the gateway" \
+	has "scripts/gateway.sh log > $repo/results/iso.gateway.log; scripts/gateway.sh stop" "$st/calls"
 
 # A stopped VM, too little free memory at first (the shared-host rule), and a run
 # from a terminal, where Lima would offer to start the VM.
