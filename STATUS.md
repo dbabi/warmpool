@@ -34,7 +34,9 @@ through squash-merged pull requests.
   unit-tested against a fake admin socket that speaks agent-gateway#15's wire format (W2b).
   warmpoold wires them in behind `-egress-gateway` (W3): each VM's endpoint is bound at
   refill and armed at the claim, each session gets a fresh key and its env, and
-  `/v1/stats` has an `egress` block. It is off by default.
+  `/v1/stats` has an `egress` block. It is off by default. KVM tests run real guests through
+  the relay to a fake gateway (W4): 8 MiB each way intact, no listener before the claim,
+  nothing left in a destroyed netns over 51 cycles, and a tunnel kept across a snapshot.
 - Memory per pooled VM is measured (#7, `results/memory-2026-11-30/`): uffd 8.7 MiB of
   private memory per VM, the File backend with a running pool 3.1 MiB at 1.7-1.9x the VMs
   per GiB for ~20 ms more at p50. KSM was measured and removed (DECISIONS.md).
