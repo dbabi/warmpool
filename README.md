@@ -87,7 +87,13 @@ to 172.16.0.2:8080 in each session reaches only its own listener, even though ev
 that same IP. Nothing outside a session's netns is reachable. /dev/urandom output and kernel
 UUIDs differ across all clones. Each session has its own pid, uid and gid (read from
 /proc), netns, cgroup and rootfs inode. Teardown leaves no jail, netns, cgroup or process
-behind.
+behind. With egress on, `warmpool isolation -egress` adds 7 checks, and all 14 pass against
+a real agent-gateway (8 sessions, x86_64 nested KVM in CI,
+[`results/isolation/2026-12-01-egress/`](results/isolation/2026-12-01-egress/)). Each
+session reaches only the allowlisted host, with TLS end to end, and the model API with its
+own key. Another session's key gets 403 `wrong_session`, and so does a key taken from a
+saved template. A flood of denials or of slow bodies stays bounded. Destroy leaves no
+socket in a session's netns, even with tunnels open.
 
 ### Memory per pooled VM
 
@@ -184,10 +190,29 @@ POST /v1/sessions
 - **Per session**: jailer chroot `/srv/warmpool/state/jail/firecracker/<id>/root`, uid
   `30000+slot`, cgroup `warmpool/<id>` (memory.max, pids.max), netns `warmpool-<id>` with
   `tap0` 172.16.0.1/30. Every guest is 172.16.0.2. Nothing is routed out of the netns, so
-  guests have no egress. Brokered egress through agent-gateway is being built behind
-  `-egress-gateway DIR` (off by default, #6, `docs/design/egress.md`). It needs gateway
-  features that are not merged yet. Without them, warmpoold adds no gateway session, and
-  each egress connection gets a 503.
+  by default guests have no egress.
+- **Egress** (#6, off by default; design in
+  [`docs/design/egress.md`](docs/design/egress.md)): with `-egress-gateway DIR`, warmpoold
+  relays two endpoints in each session's netns to that session's own sockets on
+  [agent-gateway](https://github.com/dbabi/agent-gateway), whose admin socket is in DIR:
+  - `172.16.0.1:18151`, an HTTPS CONNECT proxy to the `host:port` entries the gateway
+    allows. A tunnel's TLS ClientHello must name its CONNECT host. The gateway refuses a
+    name that resolves to an address that is not public, the host's own addresses, and the
+    model vendors' hosts.
+  - `172.16.0.1:18152`, the Anthropic and OpenAI APIs. The gateway sends the real key on
+    each call.
+
+  Each exec gets `HTTPS_PROXY`, `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and a key minted at
+  the claim. That key works only on its own session's endpoints, and no real key enters a
+  guest. What does not work: DNS (the guest has no resolver; the base URLs are IP literals,
+  and the gateway resolves names), UDP, ICMP past 172.16.0.1, plain HTTP to any site (the
+  proxy only tunnels TLS), and programs that ignore `HTTPS_PROXY`. Domain fronting is not
+  stopped: a Host header for another site inside an allowed tunnel is invisible to the
+  gateway, and whether it works is the CDN's call. warmpoold refuses a gateway that lacks
+  the features it needs (agent-gateway 751eca8 or later). It then adds no gateway session,
+  and each egress connection gets a 503. `scripts/setup-host.sh` makes the gateway's user
+  and dirs, and `scripts/gateway.sh start` runs agent-gateway at a pinned commit, as the
+  tests do.
 - **Rootfs**: `cp --reflink=always` on an XFS (reflink=1) filesystem, so the copy takes
   constant time and shares blocks until written.
 - **Snapshots**: `POST /snapshot` pauses the VM, writes vmstate + memory, reflinks the disk
@@ -227,7 +252,7 @@ Design decisions and their reasons: [DECISIONS.md](DECISIONS.md). Current state:
 
 ```
 cmd/warmpoold        daemon (Linux)
-cmd/warmpool         bench | burst | isolation | summarize | memprobe
+cmd/warmpool         bench | burst | isolation | egress-bench | summarize | memprobe
 cmd/warmpool-agent   guest PID 1
 cmd/warmpool-scheduler  sessions across several warmpoold hosts, over mutual TLS
 internal/pool        generic warm pool (fill to target, bounded refill, backoff, FIFO)
