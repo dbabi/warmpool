@@ -272,6 +272,10 @@ func (s egressSvc) Egress() any {
 	return map[string]any{"gateway": s.eg.reg.Status(), "relay": s.eg.relay.Stats()}
 }
 
+// recordPause is how long the working-set recording keeps its VM paused
+// before the claim it records.
+const recordPause = 6 * time.Second
+
 // buildTemplate cold-boots the base image and snapshots it once the agent
 // answers, so restores start with the agent already listening.
 func buildTemplate(m *vm.Manager, name string) error {
@@ -299,11 +303,29 @@ func buildTemplate(m *vm.Manager, name string) error {
 // stores the faulted pages so -prefetch can load them before they are
 // touched.
 func recordWorkingSet(ctx context.Context, m *vm.Manager, name string) error {
-	mc, err := m.Restore(ctx, name, vm.RestoreOptions{Backend: vm.BackendUffd, Resume: true, Record: true})
+	// The recording follows a paused pool VM's life: the warm-up, a pause,
+	// then the claim's resume, Init and execs. A guest that wakes from a
+	// pause runs the timer work it deferred (see Prewarm). A recording with
+	// no pause missed those pages, so every claim faulted them in: 95 to 193
+	// faults a claim, by template, at 37 us each on x86 nested KVM and about
+	// 0.57 ms each under the Mac's nesting (#9, results/bimodal-x86-2026-12-01).
+	mc, err := m.Restore(ctx, name, vm.RestoreOptions{Backend: vm.BackendUffd, Resume: false, Record: true})
 	if err != nil {
 		return err
 	}
 	defer mc.Destroy()
+	if err := mc.Prewarm(ctx, vm.WarmupCommands, false); err != nil {
+		return err
+	}
+	// Longer than the guest's 5 s writeback period, so its timer runs too.
+	select {
+	case <-time.After(recordPause):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := mc.Resume(ctx); err != nil {
+		return err
+	}
 	if err := mc.Init(ctx); err != nil {
 		return err
 	}

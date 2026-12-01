@@ -1,0 +1,18 @@
+built bimodal-1
+built bimodal-2
+built bimodal-3
+round 0 bimodal-1: p50 "p50_ms": 10.900684
+round 0 bimodal-2: p50 "p50_ms": 13.93445
+round 0 bimodal-3: p50 "p50_ms": 14.287104
+round 1 bimodal-1: p50 "p50_ms": 10.117176
+round 1 bimodal-2: p50 "p50_ms": 13.671706
+round 1 bimodal-3: p50 "p50_ms": 14.241383
+round 2 bimodal-1: p50 "p50_ms": 10.95282
+round 2 bimodal-2: p50 "p50_ms": 13.437469
+round 2 bimodal-3: p50 "p50_ms": 14.144614
+round 3 bimodal-1: p50 "p50_ms": 11.359056
+round 3 bimodal-2: p50 "p50_ms": 13.324252
+round 3 bimodal-3: p50 "p50_ms": 13.540864
+round 4 bimodal-1: p50 "p50_ms": 10.42567
+round 4 bimodal-2: p50 "p50_ms": 13.42899
+round 4 bimodal-3: p50 "p50_ms": 13.410075

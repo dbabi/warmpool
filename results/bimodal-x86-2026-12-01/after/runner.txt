@@ -1,0 +1,6 @@
+CPU(s):                                  4
+Model name:                              Intel(R) Xeon(R) 6975P-C
+Hypervisor vendor:                       KVM
+7.0.0-1018-aws
+               total        used        free      shared  buff/cache   available
+Mem:           15701        1091       13777          45        1160       14610

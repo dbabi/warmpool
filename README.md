@@ -76,8 +76,9 @@ The best configuration (`warmpoold -backend uffd -prefetch -prewarm -pool-runnin
 -refill-delay 500ms`) gets a session to its first exec **about 45x faster than a cold boot at
 p50** (57 vs 2,726 ms in v0, 61 vs 2,583 ms earlier). At p99 the factor is 10x in v0
 (612 vs 6,331 ms, set by two outliers of 612 and 756 ms in rounds 5 and 7) and 34x earlier
-(119 vs 4,048 ms). The paused pool is bimodal from run to run (90 vs 274 ms p50 here; see
-caveats). The running pool is not.
+(119 vs 4,048 ms). The paused pool was bimodal from run to run (90 vs 274 ms p50 here).
+The cause was its working set, recorded without a pause, and it is fixed (#9; see caveats).
+The running pool is not bimodal.
 
 **Isolation** (8 concurrent sessions, on the v0 binary,
 [`results/isolation/2026-11-30-n8-final.txt`](results/isolation/)): all 7 checks pass. No
@@ -145,9 +146,14 @@ were both reverted ([`results/variance-2026-11-30/`](results/variance-2026-11-30
 - **Nested virtualization inflates every number.** Exits cost ~100 µs here and
   microseconds on bare metal. The ordering of the paths should hold; the absolute numbers
   are upper bounds. The bare-metal x86 runs are listed in [STATUS.md](STATUS.md).
-- **Paused warm pools are bimodal per daemon run** (~75 ms or ~145-185 ms;
-  [`results/variance-2026-11-30/`](results/variance-2026-11-30/)). The running pool (row
-  6) is what removes it.
+- **Paused warm pools were bimodal per daemon run** (~75 ms or ~145-185 ms;
+  [`results/variance-2026-11-30/`](results/variance-2026-11-30/)). Each template's working
+  set was recorded without a pause, so every claim faulted in the timer work that the pool's
+  pause deferred. A slow template took 50 to 100 more faults at about 0.57 ms each. The
+  recording now pauses as a pool VM does. In a same-host A/B on x86 nested KVM, a claim's
+  faults fell from 78-141 to 2-3, and its p50 by 5 to 11 ms, to within 0.8 ms across templates
+  ([`results/bimodal-x86-2026-12-01/`](results/bimodal-x86-2026-12-01/)). The Mac is not
+  measured again yet.
 - **macOS Hypervisor.framework aborts the Lima VM under sustained nested-KVM load**
   (`VcpuStateManager::set_pstate` assertion). It killed this VM 6 times during the first
   matrix, and 6 times on 2026-11-30 at a Mac load of 40-120; it hits other nested VMs on

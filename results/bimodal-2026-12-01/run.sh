@@ -6,7 +6,7 @@
 # skips templates that exist and chunks that have their .json.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-out=results/bimodal-2026-12-01
+out=${OUT:-results/bimodal-2026-12-01}
 S=/run/warmpool/warmpool.sock
 api() { curl -sf --unix-socket $S "$@"; }
 flags="-mem 256 -vcpus 1 -pool 4 -backend uffd -prefetch -prewarm -refill-delay 500ms"
@@ -27,6 +27,10 @@ for k in 1 2 3; do
 	cp "/srv/warmpool/state/templates/$t/meta.json" "$out/$t/template.meta.json"
 	echo "built $t"
 done
+if [ -n "${TEMPLATES_ONLY:-}" ]; then # results/bimodal-x86-2026-12-01/ab.sh takes it from here
+	stop
+	exit 0
+fi
 for r in 0 1 2 3 4; do
 	for k in 1 2 3; do
 		t=bimodal-$k
