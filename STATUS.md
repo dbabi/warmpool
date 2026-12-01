@@ -83,6 +83,9 @@ through squash-merged pull requests.
 - Egress (#6), steps W3-W6: they wait for agent-gateway's admin socket
   (dbabi/agent-gateway#15) and per-session sockets (#82), audit rotation (#85) and the
   host's own addresses (#83). Today guests still have no egress.
-- The paused-pool bimodality (#9), once the Lima VM is stable enough for long runs.
+- The paused-pool bimodality (#9): a claim now reports how long its VM sat paused (phase
+  `paused`). The template-or-daemon run (`results/bimodal-2026-12-01/`) stopped after 1 of
+  its 15 chunks: under prewarm the Lima VM now dies within minutes (#10). It needs a VM that
+  stays up, or bare metal (#4).
 - Needs the owner: a bare-metal x86 host for every number above (#4), and a report of the
   Hypervisor.framework abort to Apple (#10).

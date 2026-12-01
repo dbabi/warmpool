@@ -1,0 +1,5 @@
+2026/11/30 19:23:53.501154 building template "bimodal-1" from a cold boot
+2026/11/30 19:23:56.369332 template bimodal-1 ready (256 MiB, phases [{Name:jail Dur:2.356583ms} {Name:netns Dur:10.529458ms} {Name:spawn Dur:27.516084ms} {Name:configure+start Dur:32.432334ms} {Name:agent Dur:2.107280334s}])
+2026/11/30 19:23:56.918300 template bimodal-1: recorded working set of 2012 faults (&{Faults:2013 Copied:1843 Zero:170 Prefetched:0 Exists:0 HandshakeDur:16.47375ms})
+2026/11/30 19:23:56.937754 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/11/30 19:23:59.009246 shutting down: destroying sessions and pool
