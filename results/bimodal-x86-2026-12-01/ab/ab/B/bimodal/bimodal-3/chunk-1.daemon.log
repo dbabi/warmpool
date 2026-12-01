@@ -1,0 +1,3 @@
+2026/12/01 04:41:57.475055 template bimodal-3: recorded working set of 2107 faults (&{Faults:2109 Copied:2051 Zero:58 Prefetched:0 Exists:0 HandshakeDur:8.794818ms})
+2026/12/01 04:41:57.495911 serving on unix:/run/warmpool/warmpool.sock (pool 4, backend uffd)
+2026/12/01 04:42:16.867489 shutting down: destroying sessions and pool

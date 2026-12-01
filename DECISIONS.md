@@ -522,3 +522,21 @@ that talks to one warmpoold can talk to the scheduler instead.
   without a table.
 - **Not in this design.** A snapshot stays on its host, and templates are not copied
   between hosts. The scheduler is one process; running it highly available is later work.
+
+## 2026-12-01
+
+**The working set is recorded along a paused pool VM's claim (#9).** The recording resumed at once, then ran
+Init and the warm-up commands. A pool VM instead waits paused, then wakes to a clock that jumped and runs the
+timer work it deferred, and those pages were never prefetched.
+- Every claim faulted them in. How many depended on the template's timer state at its snapshot: 95, 152 and
+  175 faults a claim for three fresh templates on x86 nested KVM, the same in each of 5 daemon runs.
+- The faults set the latency: 37 µs a fault there (r = 0.73 with `init`), and about 0.57 ms under the Mac's
+  nesting (r = 0.64). That is where the Mac's ~75 vs ~145-185 ms came from.
+- Settling before the snapshot and best-of-N selection could not remove it. The trial claims never paused.
+- The recording now restores paused, runs Prewarm, pauses 6 s (longer than the guest's 5 s writeback timer),
+  then resumes and runs Init and the warm-up commands.
+- In a same-host A/B, a claim's faults fell from 78-141 to 2-3, and ready to first exec fell by 5 to 11 ms
+  at p50 (95% intervals all below 0). The three templates landed within 0.8 ms of each other. A template's
+  recording takes about 7 s longer, once.
+
+Evidence: `results/bimodal-x86-2026-12-01/`. Not yet measured on the Mac (#10).

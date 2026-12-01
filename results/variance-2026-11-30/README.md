@@ -32,6 +32,13 @@ Findings:
 5. Settling the guest before the snapshot and best-of-N template selection did not remove
    the slow mode. Both were tried and reverted (commits 3e6974b, e150cdb).
 
+**Update, 2026-12-01: the cause is found** (#9, `results/bimodal-x86-2026-12-01/`).
+- Each template's working set was recorded from a restore that resumed at once. A paused pool VM instead sits paused, then wakes and runs the timer work it deferred. Those pages were not in the working set, so every claim faulted them in, and how many depended on the template: 41 to 105 in the fast runs here, 92 to 193 in the slow ones.
+- Point 3 fits this. Trial claims resumed right after prewarm, with no pause, so every candidate looked fast.
+- The recording now pauses as a pool VM does.
+
+What follows is the analysis as it stood before.
+
 The cause is open. The leading suspects are L1 scheduling interactions: 4 L1 vCPUs shared
 by the claimed VM's vCPU thread, the paused pool VMs' uffd handlers and warmpoold, on a
 Mac at load 20-40. Next step on a bare-metal x86 host: repeat with vCPU-thread pinning and
